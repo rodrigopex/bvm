@@ -1,0 +1,3 @@
+(machine security :idle
+  (:idle (toggle :active (record 1)))
+  (:active (toggle :idle (record 2))))

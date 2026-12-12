@@ -1,0 +1,5 @@
+(when (probe t) (record 1) (record 2))
+(when (probe nil) (record 3))
+(dotimes (i 3) (when t (record i)))
+(dotimes (i 0) (record i))
+(when t)

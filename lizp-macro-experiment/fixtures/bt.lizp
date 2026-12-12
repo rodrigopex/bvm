@@ -1,0 +1,8 @@
+(bt
+  (selector
+    (sequence
+      (condition (path-clear))
+      (action (move-forward)))
+    (action (avoid-obstacle))))
+(bt (sequence))
+(bt (selector))

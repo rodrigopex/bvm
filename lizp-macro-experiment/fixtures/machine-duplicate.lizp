@@ -1,0 +1,2 @@
+(machine security :idle
+  (:idle (toggle :idle) (toggle :idle)))

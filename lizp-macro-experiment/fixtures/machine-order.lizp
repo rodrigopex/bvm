@@ -1,0 +1,3 @@
+(machine order :idle
+  (:idle (toggle :active (record state)) (reset :idle))
+  (:active (toggle :idle (record state)) (reset :idle)))

@@ -1,0 +1,45 @@
+{
+  "when": [
+    ["if",["probe",true],["progn",["record",1],["record",2]],false],
+    ["if",["probe",false],["progn",["record",3]],false],
+    ["progn",
+      ["let",[["i",0]],["if",true,["progn",["record","i"]],false]],
+      ["let",[["i",1]],["if",true,["progn",["record","i"]],false]],
+      ["let",[["i",2]],["if",true,["progn",["record","i"]],false]],
+      false],
+    ["progn",false],
+    ["if",true,["progn"],false]
+  ],
+  "machine": [
+    ["behavior","security",["defvar","state","u32",0],
+      ["on","toggle",["ev"],
+        ["if",["=","state",0],["progn",["record",1],["setf","state",1]],
+          ["if",["=","state",1],["progn",["record",2],["setf","state",0]],false]]]]
+  ],
+  "templates": [
+    ["progn",["sensor.start"],["if",false,["progn"],["progn",["record",7],["record",8]]],["sensor.stop"]],
+    ["progn",["sensor.start"],["sensor.stop"]],
+    ["quote",["with-sensor",["when",true,["record",999]],false,[]]]
+  ],
+  "composition": [
+    ["behavior","when",["on","sensor-chan",["when"],
+      ["let",[["dotimes",["if",[">","when.temperature",35],["progn",["zbus.publish","fan-chan",":enabled",true]],false]]],
+        "dotimes"]]]
+  ],
+  "template-computed": [["record",7]],
+  "programmable-lists": [["record",9]],
+  "programmable": [
+    ["progn"],
+    ["progn",
+      ["progn",["if",true,["progn",["record",4]],false]],
+      ["progn",["if",true,["progn",["record",4]],false]],
+      ["progn",["if",true,["progn",["record",4]],false]]],
+    ["let",[["temp",99],["$macro-0",77]],
+      ["let",[[{"fresh":0},["probe",true]]],
+        ["if",{"fresh":0},
+          ["progn",["record","temp"],
+            ["let",[[{"fresh":1},["probe",true]]],
+              ["if",{"fresh":1},["progn",["record","$macro-0"]],["progn"]]]],
+          ["progn"]]]]
+  ]
+}

@@ -1,0 +1,5 @@
+(sampling.set-period 100)
+(behavior cooler
+  (on sensor-chan (ev)
+    (when (> ev.temperature 35)
+      (zbus.publish fan-chan :enabled t))))

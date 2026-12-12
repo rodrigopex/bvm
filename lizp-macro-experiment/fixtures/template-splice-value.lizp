@@ -1,0 +1,2 @@
+(defmacro pieces (value) `(progn ,@value))
+(pieces 1)

@@ -1,0 +1,20 @@
+; example-definitions begin
+(defmacro repeat-action (n &body body)
+  (labels ((copies (left)
+             (if (= left 0)
+                 nil
+                 (cons `(progn ,@body) (copies (- left 1))))))
+    `(progn ,@(copies n))))
+
+(defmacro once-when (value &body body)
+  (let ((temp (gensym)))
+    `(let ((,temp ,value))
+       (if ,temp (progn ,@body) (progn)))))
+; example-definitions end
+
+(repeat-action 0 (record 0))
+(repeat-action 3 (when t (record 4)))
+(let ((temp 99) ($macro-0 77))
+  (once-when (probe t)
+    (record temp)
+    (once-when (probe t) (record $macro-0))))

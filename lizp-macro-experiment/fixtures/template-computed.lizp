@@ -1,0 +1,2 @@
+(defmacro compute (x) `(record ,(+ x 1)))
+(compute 6)

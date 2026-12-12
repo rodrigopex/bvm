@@ -1,0 +1,10 @@
+; example-definitions begin
+(defmacro over-threshold (reading limit &body body)
+  `(when (> ,reading ,limit) ,@body))
+; example-definitions end
+
+(behavior when
+  (on sensor-chan (when)
+    (let ((dotimes (over-threshold when.temperature 35
+                      (zbus.publish fan-chan :enabled t))))
+      dotimes)))

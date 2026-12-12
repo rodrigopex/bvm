@@ -1,0 +1,1 @@
+(defmacro bad (x &body rest excess) `(record ,x))

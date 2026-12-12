@@ -1,0 +1,5 @@
+(let ((i 90) (j 80))
+  (dotimes (i 2)
+    (dotimes (j 2) (record (+ (* 10 i) j)))
+    (record j))
+  (record i))

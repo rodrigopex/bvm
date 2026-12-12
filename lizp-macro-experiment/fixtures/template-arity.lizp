@@ -1,0 +1,2 @@
+(defmacro identity-form (value) `,value)
+(identity-form 1 2)

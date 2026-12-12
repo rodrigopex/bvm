@@ -1,0 +1,1 @@
+(let ((count 3)) (dotimes (i count) (record i)))

@@ -1,0 +1,11 @@
+; example-definitions begin
+(defmacro with-sensor (&body body)
+  `(progn (sensor.start) ,@body (sensor.stop)))
+
+(defmacro unless (test &body body)
+  `(if ,test (progn) (progn ,@body)))
+; example-definitions end
+
+(with-sensor (unless nil (record 7) (record 8)))
+(with-sensor)
+'(with-sensor (when t (record 999)) nil ())

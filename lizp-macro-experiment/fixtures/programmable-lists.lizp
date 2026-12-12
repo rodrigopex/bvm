@@ -1,0 +1,8 @@
+; example-definitions begin
+(defmacro inspect (x)
+  (let ((parts (list x 'rest)))
+    (if (null (cdr (cdr parts)))
+        `(record ,(+ 1 (car parts)))
+        nil)))
+; example-definitions end
+(inspect 8)
