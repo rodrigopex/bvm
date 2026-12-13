@@ -505,7 +505,7 @@ Lizp adopts `&` as the prefix for symbolic references. The canonical syntax is `
 | `zbus.chan` | Native Zbus channels |
 | `zbus.obs` | Native Zbus observers |
 
-References are statically resolved and type-checked. They do not represent unrestricted memory addresses. The same reference syntax is available in static configuration and runtime behaviors. Runtime references require a corresponding exported native handle.
+References are statically resolved, type-checked, and non-nullable. They do not represent unrestricted memory addresses. The same reference syntax is available in static configuration and runtime behaviors. Runtime references require a corresponding exported native handle.
 
 These expressions are lexically valid Common Lisp symbols; their reference semantics are specific to Lizp. The compiler distinguishes symbolic references from macro parameter markers such as `&body` and `&rest` by syntactic context.
 
@@ -915,14 +915,16 @@ Imported namespaces must not silently override built-in type names.
 
 ### 13.2 Numeric semantics
 
-- Integer literals default to `i32`; floating-point literals default to `f32`. Context can supply a different type. Runtime floating-point support is optional.
-- Implicit conversions must be lossless for the entire source type. Explicit potentially lossy conversions are allowed with compiler warnings. Mixed-type arithmetic requires explicit conversions.
+- Integer literals use Lisp notation: decimal, `#x` hexadecimal, `#b` binary, or `#o` octal. They default to `i32`; floating-point literals default to `f32`. Context can supply a different type. Runtime floating-point support is optional.
+- Implicit primitive numeric conversions must be lossless for the entire source type. Explicit potentially lossy conversions are allowed with compiler warnings. Mixed-type arithmetic requires explicit conversions.
 - Ordinary integer arithmetic is checked. Integer division truncates toward zero. Overflow and division by zero are compilation errors when statically known, and controlled execution faults otherwise.
 - Conditions require Boolean values; numeric values are not truth values.
 
+`defenum` defines strongly typed enumerations. `deftype` introduces a distinct semantic type rather than a transparent alias. Matching underlying representations do not make these types interchangeable. See [the type specification](TYPE_SYSTEM.md#7-enumerations-and-distinct-user-defined-types) for declaration, conversion, and native interoperability rules.
+
 ### 13.3 Specialized arithmetic namespaces
 
-Specialized arithmetic and bitwise operations follow the established namespace rules.
+Specialized arithmetic and named bitwise operations follow the established namespace rules. Symbolic bitwise operators are deferred.
 
 ```lisp
 (import math as m)
@@ -965,5 +967,7 @@ The declarations describe existing channels; they do not instantiate them or sub
 
 - Resolve runtime types before execution. Type inference and conversion validation belong to the host compiler.
 - Numeric semantics must not depend on undefined native C behavior.
+- For open type-system decisions, prefer [well-defined C behavior and compatible representations](TYPE_SYSTEM.md#10-remaining-design-questions) where they preserve Lizp's guarantees. Validate target-specific representations at the native boundary rather than inheriting C implementation quirks.
 - The compiler and independent verifier must check optional runtime type capabilities against the target firmware manifest.
 - Runtime values require no individual type tags, boxing, or garbage collection. Runtime storage is statically bounded.
+- Native references are non-nullable; `nil` means Boolean false and optional values are deferred. Strings are C-compatible and null-terminated, distinct from binary buffers.
