@@ -13,10 +13,10 @@
 static bool encodings(void)
 {
     /* Independent wire fixture: load slot 256; push i32 minimum and -1;
-       drop -1; jump over a literal to HALT. */
+       drop -1; jump over a bool to a u32 literal. */
     const uint8_t code[] = {
         2, 0, 1, 1, 1, 0, 0, 0, 128, 1, 1, 255, 255, 255, 255, 4,
-        5, 25, 0, 1, 0, 1, 0, 0, 0, 0,
+        5, 25, 0, 1, 0, 1, 0, 0, 0, 1, 2, 0x10, 0x32, 0x54, 0x76, 0,
     };
     uint32_t data[257] = {[256] = UINT32_C(0x89abcdef)};
     uint32_t stack[3];
@@ -25,8 +25,9 @@ static bool encodings(void)
         .data = data, .data_capacity = 257, .stack = stack, .stack_capacity = 3,
     };
     CHECK(bvm_execute(&vm) == BVM_OK);
-    CHECK(vm.result_count == 2 && stack[0] == UINT32_C(0x89abcdef));
+    CHECK(vm.result_count == 3 && stack[0] == UINT32_C(0x89abcdef));
     CHECK(bvm_cell_as_i32(stack[1]) == INT32_MIN);
+    CHECK(stack[2] == UINT32_C(0x76543210));
     CHECK(bvm_cell_as_i32(UINT32_MAX) == -1);
     CHECK(bvm_cell_as_i32(INT32_MAX) == INT32_MAX);
 
@@ -232,6 +233,34 @@ static bool native_trace_test(void)
     return true;
 }
 
+static int produce_pair(struct bvm_native_stack *frame, void *user)
+{
+    unsigned int *calls = user;
+    ++*calls;
+    if (!bvm_native_push(frame, 23)) {
+        return -1;
+    }
+    return bvm_native_push(frame, 42) ? 2 : -1;
+}
+
+static bool native_stack_growth(void)
+{
+    const uint8_t code[] = {1, 2, 17, 0, 0, 0, 7, 0, 0, 0};
+    unsigned int calls = 0;
+    const struct bvm_native binding = {.call = &produce_pair, .user = &calls, .results = 2};
+    uint32_t stack[3] = {0, 0, 99};
+    struct bvm vm = {
+        .code = code, .code_size = sizeof(code), .stack = stack, .stack_capacity = 2,
+        .natives = &binding, .native_count = 1,
+    };
+    CHECK(bvm_execute(&vm) == BVM_ERR_STACK && calls == 0);
+    CHECK(vm.result_count == 0 && !vm.busy && stack[2] == 99);
+    vm.stack_capacity = 3;
+    CHECK(bvm_execute(&vm) == BVM_OK && calls == 1);
+    CHECK(vm.result_count == 3 && stack[0] == 17 && stack[1] == 23 && stack[2] == 42);
+    return true;
+}
+
 enum native_mode {
     NEGATIVE, BAD_COUNT, EXTRA_POP, EXTRA_PUSH, MISSING_PUSH, EARLY_PUSH,
     NULL_POP, PUSH_AFTER_FAILURE, NO_OP
@@ -255,9 +284,11 @@ static int native_probe(struct bvm_native_stack *frame, void *user)
     case MISSING_PUSH:
         return 1;
     case EARLY_PUSH:
-        (void)bvm_native_push(frame, 1);
-        (void)bvm_native_pop(frame, &cell);
-        return 1;
+        if (bvm_native_push(frame, 1)) {
+            return -1;
+        }
+        cell = 99;
+        return bvm_native_pop(frame, &cell) || cell != 99 ? -1 : 1;
     case NULL_POP:
         /* There is an argument available, so only the null destination rejects this pop. */
         return bvm_native_pop(frame, NULL) ? -1 : 0;
@@ -335,5 +366,6 @@ int main(void)
 {
     return encodings() && program_size_boundaries() && branch_boundaries() &&
            stack_trace() && runtime_faults() && invalid_configuration() &&
-           native_trace_test() && native_faults() && native_without_stack() ? 0 : 1;
+           native_trace_test() && native_stack_growth() && native_faults() &&
+           native_without_stack() ? 0 : 1;
 }

@@ -44,8 +44,10 @@ sh zephyr-test/setup.sh
 This creates the ignored `ws/` directory from the tracked
 [`zephyr-test/west.yml`](zephyr-test/west.yml). It fetches only Zephyr v4.5.0
 and the `cmsis_6` revision selected by that release. Both checkouts must
-have depth one. The script leaves existing or partial workspaces untouched;
-move a workspace aside before reconstructing it.
+have depth one. The script ignores any inherited `ZEPHYR_BASE`, but BVM must
+not sit inside another west workspace. A failed `west init` is cleaned up so
+it can be retried. An existing workspace, including one left by a failed
+fetch, is not overwritten; move it aside before reconstructing it.
 
 The bootstrap does not install Python packages or an SDK. A Cortex-M3
 smoke build needs the Zephyr build requirements in the `zephyr` environment
@@ -58,5 +60,7 @@ PYENV_VERSION=zephyr west build -b qemu_cortex_m3 zephyr/samples/hello_world -p 
 
 This verifies the Zephyr workspace, not the BVM runtime. The BVM Ztest
 adapter is a separate step; the host test workflow above remains available.
+To check the bootstrap without downloading Zephyr, run
+`PYENV_VERSION=zephyr python3 -B zephyr-test/test_setup.py` from the project root.
 
 See [PLAN.md](PLAN.md) for milestone gates and validation records.
