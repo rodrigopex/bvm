@@ -47,10 +47,10 @@ Initial conceptual instruction set (see [ISA v0](spec/isa-v0.md) for the Phase 1
 | STORE | Store cell(s) |
 | DROP | Discard result |
 | JMP | Unconditional validated branch |
-| JZ | Consume Boolean/condition, branch if false |
+| JZ | Consume a Boolean, branch if false |
 | NATIVE | Dispatch registered native binding |
 
-The proposal uses 32-bit cells and no dynamic runtime object model. Start with bool, i32 and u32. Extend to smaller integer widths, enums, 64-bit integers or floats only with tested semantics; 64-bit values may use two cells. Type information lives in instructions or verified metadata; avoid runtime tags if the verifier guarantees safe types. Decide explicit integer overflow, division-by-zero, signedness, shifts, NaN and conversion behavior before implementing corresponding operators. No C signed overflow or unchecked aliasing. Arithmetic, logic and message operations initially use native bindings; add hot opcodes only after measurement. No target eval, recursion, closures, dynamically allocated lists or arbitrary pointer arithmetic.
+The proposal uses untagged 32-bit cells and no dynamic runtime object model. ISA v0 remains limited to `bool`, `i32`, and `u32`; the [Lizp type system](TYPE_SYSTEM.md) describes additional types and numeric semantics for later stages, not an ISA extension. The independent verifier must validate typed stack effects before deployment. No C signed overflow or unchecked aliasing. Arithmetic, logic and message operations initially use native bindings; add hot opcodes only after measurement. No target eval, recursion, closures, dynamically allocated lists or arbitrary pointer arithmetic.
 
 Functions initially inline, evaluate arguments exactly once, preserve lexical scope. No return stack needed in MVP. Fixed arrays/structs are possible later with statically bounded storage. Branch targets must be instruction boundaries. Equal compatible typed stack shapes at CFG joins; reject underflow/overflow and incompatible merges. Loops need a defined resource and execution-bound policy; forward-only/unrolled inline subset initially, backward branches only under validated bounds or compatible blocking profile with fuel. A stack fixed point alone does not prove termination.
 
@@ -87,7 +87,7 @@ Instruction fuel and static bounds govern VM computation; native functions requi
 
 ## 4. Lizp frontend and language
 
-Python host compiler (decided following macro experiment); use typed syntax objects, standard library where practical. S-expressions and Lisp-like lexical syntax do not imply Common Lisp evaluation semantics. Source identifiers, strings (when supported), keyword symbols, numeric values, booleans, fresh identifiers distinct. Dotted identifiers support namespace qualification and structured field access, not dotted pairs. See [Language Design: Namespaces, References, and Configuration](#12-language-design-namespaces-references-and-configuration) for shared frontend rules. Fixed-width values, no automatic bignum promotion. Integer literals adopt expected type only if representable; require explicit types when ambiguous. Specify evaluation order, result arity, truth, scoping, initialization, and errors. MVP bool/i32/u32 and simple control; other types staged.
+Python host compiler (decided following macro experiment); use typed syntax objects, standard library where practical. S-expressions and Lisp-like lexical syntax do not imply Common Lisp evaluation semantics. Source identifiers, strings (when supported), keyword symbols, numeric values, booleans, fresh identifiers distinct. Dotted identifiers support namespace qualification and structured field access, not dotted pairs. See [§12](#12-language-design-namespaces-references-and-configuration) for namespaces, references, and configuration and [§13](#13-type-system-integration) for type-system integration. Evaluation order beyond Boolean short-circuiting, result arity, scoping, and initialization still need specification. MVP `bool`/`i32`/`u32` and simple control; other types are staged.
 
 ### 4.1 Behavior syntax
 
@@ -222,7 +222,7 @@ Adapt to existing repository; do not force restructuring without inspection. Zep
 
 ## 10. Open design decisions
 
-Freeze before dependent implementation: deployment encoding/version, endianness, cell type metadata and stack effects beyond [ISA v0](spec/isa-v0.md); native wrapper/error/output ABI; typed manifest and stable IDs; default/named entry IDs and context representation; persistent initialization and fault atomicity; integer/Boolean semantics; verifier scratch bounds and context enforcement; fuel/loop policy; target layout and message workspace; timeout defaults and observer message lifetime; serialization/overflow policy; runtime replacement/auth/storage; exact build integration and footprint targets. Avoid silently resolving these in unrelated code. Document choices and rationale as small ADRs or updates here.
+Freeze before dependent implementation: deployment encoding/version, endianness, cell type metadata and stack effects beyond [ISA v0](spec/isa-v0.md); native wrapper/error/output ABI; typed manifest and stable IDs; default/named entry IDs and context representation; persistent initialization and fault atomicity; the [remaining type and numeric questions](TYPE_SYSTEM.md#10-remaining-design-questions); verifier scratch bounds and context enforcement; fuel/loop policy; target layout and message workspace; timeout defaults and observer message lifetime; serialization/overflow policy; runtime replacement/auth/storage; exact build integration and footprint targets. Avoid silently resolving these in unrelated code. Document choices and rationale as small ADRs or updates here.
 
 ## 11. Optional Lizp static configuration backend
 
@@ -257,7 +257,7 @@ Lizp can reuse its Python reader, AST, macro expander and compile-time evaluator
 A `defcomponent` is a schema, preferably supplied by the corresponding native library. It declares property names, types, defaults and constraints. A `component` is a configuration instance; it selects its schema through `:compatible`, not a positional type argument. Properties use `:property value` syntax. Unknown properties, invalid types, invalid bounds and missing required properties are errors for typed components. `:compatible` and `:label` are reserved metadata. An untyped component may serve as a container without native allocation; its property-validation policy remains to be specified.
 
 ```lisp
-(defconst default-period 1000)
+(defconst default-period (u32 1000))
 
 (component application
   (component sensors
@@ -607,6 +607,7 @@ Each of the following calls resolves to the same operation and channel when the 
 
 - `import`, aliases, and `use` are file-scoped and resolved at compile time.
 - Only exported declarations are accessible.
+- The reserved built-in `type` namespace is exposed automatically. Imported names must not silently override built-in type names; see [§13](#13-type-system-integration).
 - Aliases must not conflict with existing namespace qualifiers. They preserve access to nested namespaces and do not expose unqualified names.
 - Fully qualified names remain available.
 - Ambiguous unqualified names produce compilation errors. No imported namespace silently takes precedence over another.
@@ -705,7 +706,7 @@ Configurations can use qualified references, aliases, or exposed namespaces:
 `defconst` defines named compile-time constants. Constants can be used directly in component properties.
 
 ```lisp
-(defconst default-buffer-size 2048)
+(defconst default-buffer-size (u32 2048))
 (defconst sample-count 128)
 (defconst sample-size 16)
 
@@ -747,7 +748,7 @@ The `kernel` library is optional and external to the BVM core. Zephyr provides t
 (use comp)
 (use zb.chan)
 
-(defconst default-buffer-size 2048)
+(defconst default-buffer-size (u32 2048))
 
 ;; Static software configuration.
 (component gateway
@@ -893,3 +894,76 @@ The proposed static backend would emit only C preprocessor macros for firmware; 
 **Explicit by default. Concise by choice. Deterministic by construction.**
 
 **Compile the components. Program the application. Deploy the behavior.**
+
+## 13. Type System Integration
+
+Lizp uses static typing with compile-time type inference and deterministic numeric semantics. [TYPE_SYSTEM.md](TYPE_SYSTEM.md) is the authoritative specification for type representations, numeric behavior, diagnostics, and proposals that remain open. This section describes how those rules fit into the language and its native integrations.
+
+### 13.1 Built-in type namespace
+
+The `type` namespace is automatically exposed in every source file. No `import` or `use` is required. It contains primitive types, compound type constructors, explicit conversions, and type-associated constants.
+
+| Canonical form | Equivalent short form |
+|---|---|
+| `type.u32` | `u32` |
+| `(type.u32 456)` | `(u32 456)` |
+| `type.u32.max` | `u32.max` |
+| `(type.array u16 4)` | `(array u16 4)` |
+| `(type.ref network.interface)` | `(ref network.interface)` |
+
+Imported namespaces must not silently override built-in type names.
+
+### 13.2 Numeric semantics
+
+- Integer literals default to `i32`; floating-point literals default to `f32`. Context can supply a different type. Runtime floating-point support is optional.
+- Implicit conversions must be lossless for the entire source type. Explicit potentially lossy conversions are allowed with compiler warnings. Mixed-type arithmetic requires explicit conversions.
+- Ordinary integer arithmetic is checked. Integer division truncates toward zero. Overflow and division by zero are compilation errors when statically known, and controlled execution faults otherwise.
+- Conditions require Boolean values; numeric values are not truth values.
+
+### 13.3 Specialized arithmetic namespaces
+
+Specialized arithmetic and bitwise operations follow the established namespace rules.
+
+```lisp
+(import math as m)
+(import bitwise as bw)
+
+(+ a b)             ;; Checked integer arithmetic
+(m.wrap.add a b)    ;; Wrapping arithmetic
+(m.sat.add a b)     ;; Saturating arithmetic
+(bw.xor a b)        ;; Bitwise XOR
+```
+
+| Namespace | Responsibility |
+|---|---|
+| `type` | Types, conversions, and numeric limits |
+| `math.wrap` | Wrapping arithmetic |
+| `math.sat` | Saturating arithmetic |
+| `bitwise` | Bitwise operations |
+
+### 13.4 Native channel declarations
+
+Native integrations can declare associations between existing native objects and their data types. For Zbus, the compiler checks each association against the firmware's exported interfaces.
+
+```lisp
+(import zbus as zb)
+
+(zb.channel.declare sensor-data sensor-message)
+(zb.channel.declare alarm alarm-message)
+
+(use zb.chan)
+
+(behavior monitoring
+  (on &sensor-data (ev)
+    (when (> ev.temperature 50)
+      (zb.pub &alarm :active t))))
+```
+
+The declarations describe existing channels; they do not instantiate them or subscribe the behavior. The compiler uses the associated message types to infer `ev`'s type, validate structured field access, and check native operation arguments.
+
+### 13.5 Architectural constraints
+
+- Resolve runtime types before execution. Type inference and conversion validation belong to the host compiler.
+- Numeric semantics must not depend on undefined native C behavior.
+- The compiler and independent verifier must check optional runtime type capabilities against the target firmware manifest.
+- Runtime values require no individual type tags, boxing, or garbage collection. Runtime storage is statically bounded.
