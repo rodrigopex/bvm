@@ -1,6 +1,6 @@
 # BVM and Lizp — Project architecture
 
-**Status:** consolidated design baseline. The [Python host macro prototype](lizp-macro-experiment/README.md) is implemented; the VM, verifier, bytecode compiler and Zephyr port are not. “Decided” means architectural direction agreed in discussion; concrete API signatures, encodings and policies remain provisional unless explicitly frozen.
+**Status:** the [Python host macro prototype](lizp-macro-experiment/README.md) and [ISA v0 host milestone](spec/isa-v0.md) are implemented. There is no verifier, Lizp bytecode compiler or Zephyr port yet. The Phase 1 contract freezes the host encoding and execution subset; later API signatures and policies below are still proposals.
 
 ## 1. Purpose and scope
 
@@ -29,7 +29,7 @@ BVM has no dependency on frontend, OS, message schema technology, Zbus or Zephle
 
 ### 3.1 Instruction set and values
 
-Initial conceptual instruction set (encoding, exact operands, verifier metadata, endianness and version still to be specified):
+Initial conceptual instruction set (see [ISA v0](spec/isa-v0.md) for the Phase 1 encoding; verifier metadata is still to be specified):
 
 | Instruction | Meaning |
 |---|---|
@@ -50,7 +50,7 @@ Functions initially inline, evaluate arguments exactly once, preserve lexical sc
 
 One statically provisioned `struct bvm` per Lizp `behavior`; immutable code/metadata may be shared, per-instance operand stack and persistent state private. Allocate exact known capacities for static programs or explicit reserved capacities for replacement. Stack capacity is maximum across entries (not sum) when invocations serialized. Entry descriptors identify offset, signature, input schema, limits and context compatibility. No implicit execution at boot; C decides when to invoke.
 
-Proposed generic call:
+Proposed post-Phase-1 generic call (the host milestone uses `bvm_execute(vm)` with one entry at byte zero):
 
 ```c
 int bvm_execute(struct bvm *vm, const struct bvm_context *ctx);
@@ -63,7 +63,7 @@ Single active invocation per instance. Explicit caller serialization or nonblock
 
 ### 3.3 Native ABI
 
-Proposed Lua-inspired convention:
+Proposed broader Lua-inspired convention (Phase 1 instead passes a bounded native stack frame and user pointer, not the VM; see [ISA v0](spec/isa-v0.md)):
 
 ```c
 typedef int (*bvm_native_fn_t)(struct bvm *vm);

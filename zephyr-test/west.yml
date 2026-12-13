@@ -1,0 +1,11 @@
+manifest:
+  projects:
+    - name: zephyr
+      url: https://github.com/zephyrproject-rtos/zephyr
+      revision: 41d10b59730406bbab4ca9f1fbbe9e96aafb4966 # v4.5.0
+      clone-depth: 1
+      import:
+        name-allowlist:
+          - cmsis_6
+  self:
+    path: manifest

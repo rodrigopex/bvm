@@ -1,0 +1,13 @@
+{
+  "literal_types": {"bool": 0, "i32": 1, "u32": 2},
+  "opcodes": [
+    ["HALT", 0, "none"],
+    ["PUSH", 1, "literal"],
+    ["LOAD", 2, "u16"],
+    ["STORE", 3, "u16"],
+    ["DROP", 4, "none"],
+    ["JMP", 5, "target"],
+    ["JZ", 6, "target"],
+    ["NATIVE", 7, "u16"]
+  ]
+}

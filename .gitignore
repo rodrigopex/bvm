@@ -6,6 +6,9 @@ __pycache__/
 # C extensions
 *.so
 
+# Reconstructed west workspace
+/ws/
+
 # Distribution / packaging
 .Python
 build/

@@ -13,11 +13,35 @@ The retained baseline is [`lizp-macro-experiment/`](lizp-macro-experiment/README
 
 ## Phase 1 — ISA, assembler and portable C VM
 
-- Freeze versioned ISA v0 for eight conceptual instructions (`HALT PUSH LOAD STORE DROP JMP JZ NATIVE`), widths, byte order, branch addressing, bool/i32/u32, arithmetic overflow/fault semantics and basic entry/stack/data layout. Single machine-readable spec if useful; generate/check C and Python constants.
-- Implement a Python assembler/disassembler with labels and deterministic output; reject malformed operands, labels and out-of-range values. Implement a portable C VM with caller-owned buffers, synchronous execution, checked stack/data access, a native ABI returning logical result count, and explicit faults. Use the proposed `bvm_execute` signature only after documenting the signature choice. No Zephyr or Lizp parser.
-- Test handwritten arithmetic, comparison, branching, persistent counter, native call and separate instances. Host C build with warnings and sanitizers where supported; no hidden heap. Document static buffer capacities and test failures.
+1. Freeze the [ISA and host execution contract](spec/isa-v0.md). Keep an opcode/operand table in JSON and check the committed C header against it. Defer the package format, entry descriptors, typed verification and execution profiles to Phase 2.
+2. Add a Python assembler/disassembler with deterministic labels and output, independently exercised by wire-format goldens and rejection tests. Add a C11 interpreter with caller-owned buffers, checked stack/data access, a frame-scoped native ABI and explicit faults.
+3. Compile an assembled, embedded counter fixture into a host sample. Test exact outputs and stack effects, branches, persistent state, instance isolation and faults. Run the host build with warnings and with sanitizers where supported; record capacities and toolchain evidence.
 
 **Gate:** assemble-disassemble-assemble round trip; exact instruction/stack traces and expected outputs; invalid opcode/operand/branch, bounds and native fault tests; no dynamic allocation in core; host sample builds and runs. Until the independent verifier exists, run only trusted host fixtures, including deliberately malformed test vectors. Do not expose a deployment path for unverified programs.
+
+### Phase 1 validation — 2026-12-12
+
+Working-tree implementation based on `ce35d84`; Darwin arm64, Apple Clang
+21.0.0, CMake 4.4.5, Python 3.15.2. All command sequences exited 0.
+
+- `cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host && ctest --test-dir build/host --output-on-failure`: 4/4 passed, none skipped (ISA header, assembler, runtime, embedded counter).
+- `cmake -S . -B build/sanitized -DCMAKE_BUILD_TYPE=Debug -DBVM_SANITIZERS=ON && cmake --build build/sanitized && ctest --test-dir build/sanitized --output-on-failure`: 4/4 passed, none skipped, with ASan and UBSan.
+- `./build/host/bvm_counter`: independent persistent counters, both branch outcomes and checked addition overflow. The runtime test checks exact stack/data checkpoints and native frame order, busy rejection, and fault cleanup.
+- The [README CLI round trip](README.md#build-and-run-on-a-host), through `cmp`, matched all 49 bytes of the counter image. The sample reserves 12 B of operand cells and 4 B of persistent state per instance, excluding instance metadata, code, bindings and native C stack.
+- `cmake -S . -B build/core-only -DBUILD_TESTING=OFF && cmake --build build/core-only`: built the library without Python discovery. The sandbox blocked a temporary Xcode cache write during clean archive builds; the archive step still succeeded. `nm -u build/host/libbvm.a` showed no undefined symbols in the release core object.
+- `cd lizp-macro-experiment && PYTHONDONTWRITEBYTECODE=1 python3 tests/run.py`: 39/39 retained Python cases passed, none skipped.
+
+No firmware build, board execution, or target flash/RAM/stack/latency
+measurements. **Next:** Phase 2. First freeze the package and typed metadata
+over the v0 encoding, then independently verify the full instruction stream
+and entry CFG before admitting code to a deployment.
+
+Review follow-up: regression tests now pin the VM size and forward-branch
+boundaries. They also pin an intentional Phase 1 difference: disassembly
+rejects a branch into an operand regardless of whether the VM would take it.
+The independent verifier must validate every branch target, including those
+not taken in a particular execution. C review cleanups do not change the ISA
+or establish MISRA compliance.
 
 ## Phase 2 — Independent verifier and resource contract
 
