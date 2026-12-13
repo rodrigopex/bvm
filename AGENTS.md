@@ -3,7 +3,7 @@
 ## Mission
 Build a minimal, deterministic, heap-free embedded behavior engine (BVM) and a Lisp-inspired host-compiled frontend (Lizp). Compile the components. Program the application. Static firmware, dynamic behavior.
 
-Read `PROJECT.md` for architecture and `PLAN.md` for implementation order. Treat proposed interfaces as proposals until frozen by an explicitly documented decision. Do not silently reinterpret the language or expand the VM instruction set.
+Read `PROJECT.md` for architecture and the [current phase in `PLAN.md`](PLAN.md#current-phase) before choosing work. The next milestone is Phase 2: define the package and resource contract before implementing the independent verifier. The frozen Phase 1 ISA v0 is a trusted-host contract, not a deployment API. Treat later interfaces as proposals until explicitly frozen; do not silently reinterpret the language or expand the VM instruction set.
 
 ## Architectural invariants
 - BVM is portable C, frontend-independent and OS-independent. No Zephyr, Zbus, Zephlets, nanopb, Python or Lisp dependency in the core.

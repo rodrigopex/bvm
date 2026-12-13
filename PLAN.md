@@ -2,6 +2,20 @@
 
 Work incrementally, with an executable artifact at each milestone. Do not start the full compiler or Zephyr integration before validating the portable VM contract. Each phase ends with a reproducible test report and explicit unresolved items. No estimated calendar dates; phases are dependency ordered, not promises.
 
+## Current phase
+
+**Phase 2 — contract definition is the next active work.** Phase 0 is complete
+and Phase 1 closed as a **host-only** milestone in `65a7741`, with review fixes
+in `3766250`. Both commits are on `origin/main`. The verifier and package
+format are not implemented. Start by documenting the package and typed
+metadata over the frozen ISA v0; do not start the Lizp compiler, firmware
+integration, or external loading.
+
+The [Zephyr test workspace](README.md#set-up-the-zephyr-test-workspace) is
+separate test infrastructure. A Zephyr Hello World build succeeded, but no
+BVM Ztest adapter exists and Twister has not completed a QEMU run. This does
+not change the host-only execution boundary.
+
 ## Phase 0 — Preserve evidence and establish baseline
 
 The retained baseline is [`lizp-macro-experiment/`](lizp-macro-experiment/README.md) at commit `eeee879`. It includes the Python implementation, fixtures, test runner and comparison report. The SBCL lane was removed before that commit; paired reproduction is not available from the current tree and is not a gate for the Python path.
@@ -9,7 +23,7 @@ The retained baseline is [`lizp-macro-experiment/`](lizp-macro-experiment/README
 - From `lizp-macro-experiment/`, run `PYTHONDONTWRITEBYTECODE=1 python3 tests/run.py`. The retained baseline passed all 39 Python cases: 21 built-ins, 12 templates and 6 programmable. This is host evidence only; see the [archived report](lizp-macro-experiment/REPORT.md) for the earlier paired results and measurements.
 - Retain the baseline in Git and leave the production migration and review of the reusable reader, macro tiers, fresh identifiers and evaluator to Phase 3.
 
-**Gate:** the Python baseline is reproducible and the original comparison is documented with its limits. **Next:** Phase 1, starting with an ISA v0 contract and trusted host test vectors. The prototype does not establish the VM instruction encoding or runtime semantics.
+**Gate met:** the Python baseline is reproducible and the original comparison is documented with its limits. The prototype does not establish the VM instruction encoding or runtime semantics.
 
 ## Phase 1 — ISA, assembler and portable C VM
 
@@ -31,10 +45,8 @@ Working-tree implementation based on `ce35d84`; Darwin arm64, Apple Clang
 - `cmake -S . -B build/core-only -DBUILD_TESTING=OFF && cmake --build build/core-only`: built the library without Python discovery. The sandbox blocked a temporary Xcode cache write during clean archive builds; the archive step still succeeded. `nm -u build/host/libbvm.a` showed no undefined symbols in the release core object.
 - `cd lizp-macro-experiment && PYTHONDONTWRITEBYTECODE=1 python3 tests/run.py`: 39/39 retained Python cases passed, none skipped.
 
-No firmware build, board execution, or target flash/RAM/stack/latency
-measurements. **Next:** Phase 2. First freeze the package and typed metadata
-over the v0 encoding, then independently verify the full instruction stream
-and entry CFG before admitting code to a deployment.
+No BVM firmware build, board execution, or target flash/RAM/stack/latency
+measurements. The Phase 1 gate is met for the host milestone only.
 
 Review follow-up: regression tests now pin the VM size and forward-branch
 boundaries. They also pin an intentional Phase 1 difference: disassembly
@@ -43,11 +55,35 @@ The independent verifier must validate every branch target, including those
 not taken in a particular execution. C review cleanups do not change the ISA
 or establish MISRA compliance.
 
+On `3766250`, the Release and ASan/UBSan host suites passed 4/4 checks each.
+`PYENV_VERSION=zephyr python3 -B zephyr-test/test_setup.py` passed four offline
+bootstrap checks. The earlier Zephyr v4.5.0 `qemu_cortex_m3` Hello World smoke
+build produced an ELF with minimal libc; the Twister run stopped before QEMU
+with `AF_UNIX path too long`. Retry Twister with a shorter temporary
+directory before claiming emulator results. Neither smoke check executes BVM.
+
 ## Phase 2 — Independent verifier and resource contract
 
-- Define package header, entry metadata, typed native signatures, capacities and interface fingerprint. Implement host CFG stack/type analysis and independent target verifier with bounded scratch; validate format, offsets/lengths, branches, stack effects, merge shapes, native IDs, entries and resource limits. Ensure overflow-safe size arithmetic.
-- Define instruction fuel and inline profile restrictions (forward-only or proven bounded); do not infer termination merely from stack depth. Native effects/context declarations checked independently. Implement capacity rejection, invalid/default entry behavior, busy contract and fault cleanup.
-- Add negative/malformed bytecode tests, differential host/target analyzer tests and fuzz/property tests where practical. Check verification doesn't allocate and malformed input cannot cause out-of-bounds reads/writes or unchecked native dispatch.
+1. Document and freeze the package header, versioning, entry metadata,
+   slot and native types, interface fingerprint, and units for capacities
+   and scratch. Define which metadata is trusted and which claims are
+   recomputed. Specify default/missing entry behavior, native effects and
+   execution profiles, fuel, and fault cleanup. Keep the existing eight v0
+   opcodes and forward-only subset unless a separate decision justifies a
+   change. Stack-depth analysis is not a termination check.
+2. Implement the host CFG stack/type analysis and the independent portable C
+   verifier. Decode the whole instruction stream and validate all branch
+   targets, even untaken ones; check offsets and lengths with overflow-safe
+   arithmetic. Verify entry points, native IDs and signatures, stack effects
+   and merge shapes, profile restrictions, and resource limits with bounded
+   caller-supplied scratch. Reject before execution.
+3. Test valid packages at exact capacity, insufficient capacity for otherwise
+   valid packages, and malformed or incompatible packages. Add differential
+   host/target-analysis tests and fuzz/property tests where practical.
+   Check that verification neither
+   allocates nor permits out-of-bounds access or unchecked native dispatch.
+   Keep the host suite as the gate; any later Zephyr test adapter must reuse
+   the portable contracts without adding a core dependency.
 
 **Gate:** independently rejects corrupted package, signature/ABI mismatch, too-small stack/data/scratch, branch into operand, stack underflow/merge mismatch and disallowed effects; accepts valid sample at exact capacity; deterministic fault codes. Report verifier scratch separately. External code remains disabled until verification and trust policy adequate.
 

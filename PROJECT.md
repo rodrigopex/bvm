@@ -1,6 +1,12 @@
 # BVM and Lizp — Project architecture
 
-**Status:** the [Python host macro prototype](lizp-macro-experiment/README.md) and [ISA v0 host milestone](spec/isa-v0.md) are implemented. There is no verifier, Lizp bytecode compiler or Zephyr port yet. The Phase 1 contract freezes the host encoding and execution subset; later API signatures and policies below are still proposals.
+**Status:** the [Python host macro prototype](lizp-macro-experiment/README.md) and [ISA v0 host milestone](spec/isa-v0.md) are implemented. [Phase 2](PLAN.md#phase-2--independent-verifier-and-resource-contract) starts with the package and resource contract; no verifier, Lizp bytecode compiler, or Zephyr port is implemented yet. The Phase 1 contract freezes the host encoding and execution subset; later API signatures and policies below are still proposals.
+
+The pinned [Zephyr test workspace](README.md#set-up-the-zephyr-test-workspace)
+is optional tooling, not part of the BVM architecture. A Zephyr sample build
+checks the workspace and toolchain, not the BVM runtime on Zephyr. BVM
+execution remains limited to trusted host fixtures until independent target
+verification is available.
 
 ## 1. Purpose and scope
 
