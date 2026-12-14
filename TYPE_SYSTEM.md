@@ -129,7 +129,7 @@ Strings use C-compatible null termination. Runtime strings must have bounded sto
 
 ### Non-nullable references and native channels
 
-`(type.ref network.interface)` (or `(ref network.interface)`) constrains a component reference to a compatible schema. References are opaque and statically typed. `&comp.eth` may have type `(ref network.interface)`, `&comp.cloud` type `(ref mqtt.client)`, `&dt.label.uart0` type `dt.node`, and `&zbus.obs.monitor` type `zbus.observer`. No reference grants raw memory access or pointer arithmetic. A usable static reference does not imply a corresponding runtime export.
+`(type.ref network.interface)` (or `(ref network.interface)`) constrains a component reference to a compatible schema. A component whose schema extends `network.interface` satisfies the constraint, transitively. See [schema inheritance](STATIC_CONFIGURATION.md#3-schema-inheritance) for the configuration rules. References are opaque and statically typed. `&comp.eth` may have type `(ref network.interface)`, `&comp.cloud` type `(ref mqtt.client)`, `&dt.label.uart0` type `dt.node`, and `&zbus.obs.monitor` type `zbus.observer`. No reference grants raw memory access or pointer arithmetic. A usable static reference does not imply a corresponding runtime export.
 
 References are non-nullable and must identify valid declared objects. `(defvar channel nil :type zbus.channel)` is a compilation error: `nil` is Boolean false, not an absent object. Native integrations must not expose unchecked null handles as valid references. Optional values are deferred; operations that can fail to supply a valid reference must use an explicit status or error contract, whose details belong to the native error-handling specification.
 

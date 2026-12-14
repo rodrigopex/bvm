@@ -226,7 +226,7 @@ Freeze before dependent implementation: deployment encoding/version, endianness,
 
 ## 11. Optional Lizp static configuration backend
 
-**Status:** deferred and not implemented. Use Devicetree, Kconfig, and native C (including C macros) until a concrete Zephyr software configuration use case shows what those tools do not cover. The [language design in §12](#12-language-design-namespaces-references-and-configuration) governs syntax and reference resolution; the concrete C macro API and backend details below still require validation. This extension must not block BVM, runtime configuration, Zbus integration or bytecode-only OTA replacement, and does not change the [current implementation phase](PLAN.md#current-phase).
+**Status:** deferred and not implemented. Use Devicetree, Kconfig, and native C (including C macros) until a concrete Zephyr software configuration use case shows what those tools do not cover. [STATIC_CONFIGURATION.md](STATIC_CONFIGURATION.md) is the authoritative design for schemas, inheritance, composites, references, overlays, and status. The C macro API and implementation sketches below are illustrative. This extension must not block BVM, runtime configuration, Zbus integration or bytecode-only OTA replacement, and does not change the [current implementation phase](PLAN.md#current-phase).
 
 ### 11.1 Purpose and design principles
 
@@ -254,7 +254,7 @@ Lizp can reuse its Python reader, AST, macro expander and compile-time evaluator
   (window-size u32 :default 32))
 ```
 
-A `defcomponent` is a schema, preferably supplied by the corresponding native library. It declares property names, types, defaults and constraints. A `component` is a configuration instance; it selects its schema through `:compatible`, not a positional type argument. Properties use `:property value` syntax. Unknown properties, invalid types, invalid bounds and missing required properties are errors for typed components. `:compatible` and `:label` are reserved metadata. An untyped component may serve as a container without native allocation; its property-validation policy remains to be specified.
+A `defcomponent` is a schema, preferably supplied by the corresponding native library. A `component` selects its schema through `:compatible`. Properties use `:property value` syntax and the finalized graph must satisfy its schemas. `:compatible` and `:label` are reserved metadata. `:status` is a built-in `comp.status` property, defaulting to `comp.status.okay`; `enabled` in the example is specific to the sampling schema, not a built-in switch.
 
 ```lisp
 (defconst default-period (u32 1000))
@@ -280,7 +280,7 @@ A `defcomponent` is a schema, preferably supplied by the corresponding native li
     :window-size 32))
 ```
 
-Hierarchy is organizational and independent of compatibility. A typed component may also have children; compatible-instance enumeration traverses the finalized graph regardless of each component's parent. Sibling names and global labels must be unique. Paths identify components for hierarchy traversal and C accessors, not Lizp symbolic reference resolution. Any additional reserved metadata, including whether to support `:status`, remains a design decision.
+Typed and untyped components can have children. Sibling names and global labels must be unique. A labeled component can anchor a descendant reference such as `&comp.indoor.queue`. This hierarchy is separate from schema inheritance: `:extends` makes a derived schema satisfy references to its parent transitively.
 
 ### 11.3 References and arrays
 
@@ -306,7 +306,7 @@ Use `&namespace.identifier` in value contexts and `(ref component-type)` as a sc
 
 Array lengths and element types are determined at build time. Enforce exact lengths, `:min-len` and `:max-len` where declared. Variable-length configuration arrays do not imply target heap allocation. Scalar and reference arrays are the initial scope; nested and structured arrays and named fields analogous to Devicetree phandle-array cells are later extensions. Preserve order, including reference-array order; do not silently deduplicate.
 
-References resolve to configured components by global label or to explicitly exported native objects, subject to the expected schema and reference domain. Resolve forward references against the finalized graph; reject ambiguities, missing targets and incompatible target types. Component references do not automatically imply initialization dependencies or require an acyclic graph; separately model dependency edges when required.
+References resolve to a labeled component, a descendant of a labeled component, a relative child within a composite, or an explicitly exported native object, subject to the expected schema and reference domain. Resolve forward references against the finalized graph; reject ambiguities, missing targets and incompatible target types. Component references do not automatically imply initialization dependencies or require an acyclic graph; separately model dependency edges when required.
 
 ### 11.4 Generated C macros
 
@@ -342,7 +342,7 @@ Proposed public C API (inspired by Devicetree; finalize through compile tests):
 | `LZ_PROP_BY_IDX(comp, prop, idx)` | Scalar-array element |
 | `LZ_FOREACH_PROP_ELEM(comp, prop, fn)` | Enumerate property elements |
 
-`LZ_FOREACH_STATUS_OKAY` or an equivalent status-aware API can follow once status semantics are defined. Start with path, label, property, count, compatible enumeration and array access; add navigation and conditional helpers as needed. Avoid redundant public aliases unless they solve an integration problem.
+Status-aware accessors such as `LZ_COMPONENT_HAS_STATUS_OKAY` and `LZ_FOREACH_STATUS_OKAY` are illustrative; effective status and the C API remain open. Start with path, label, property, count, compatible enumeration and array access; add navigation and conditional helpers as needed. Avoid redundant public aliases unless they solve an integration problem.
 
 ```c
 #define INDOOR LZ_COMPONENTLABEL(indoor_sensor)
@@ -382,9 +382,9 @@ Use the existing macro system to generate repeated component declarations and re
   (sensor outdoor 512 2000))
 ```
 
-Overlay syntax and target selection remain open. Explicit overlays would modify an existing component in a declared order. Do not silently merge duplicate declarations. Start with property replacement (including complete array replacement); defer insertion, deletion and collection merging until specified. Resolve defaults and validate the final graph. Future reusable composite `defcomponent` definitions could elaborate child components with parameter/property bindings. Defer their exact binding and recursive composition semantics; ordinary nested components plus `defmacro` are sufficient for the first implementation.
+Composite `defcomponent` declarations elaborate a subtree per instance, with immutable lexical property bindings and relative references such as `&self.timer`. Both external `(overlay &indoor.timer ...)` and nested `(overlay &self.timer ...)` forms explicitly customize existing components. Duplicate declarations do not silently merge. See the [static configuration design](STATIC_CONFIGURATION.md#7-overlays) for proposed overlay precedence and the open evaluation rules.
 
-Compile-time constants and assertions are useful independently of the static backend. Future read-only queries such as `(config.count sampling)` and `(config.sum sampling :buffer-size)` should run against the finalized graph. Prevent circular dependencies between graph construction and queries. Apply bounded evaluation and expansion, deterministic inputs and source-aware diagnostics. Resource assertions only cover explicitly modeled resources, not total firmware RAM.
+Compile-time constants and assertions are useful independently of the static backend. `comp.prop` is the agreed syntax for retrieving a typed property; initial availability and dependency evaluation are open. General graph queries such as `comp.count` and `comp.sum` remain deferred. Apply bounded evaluation and expansion, deterministic inputs, and source-aware diagnostics. Resource assertions cover only explicitly modeled resources, not total firmware RAM.
 
 ### 11.6 Zbus integration: observers first, channels remain native
 
@@ -644,20 +644,23 @@ Static configuration uses `defcomponent` for schemas and `component` for instanc
 
 ```lisp
 (defcomponent network.interface
-  (device dt.node :required t)
-  (mtu u32 :default 1500)
   (rx-buffer-size u32 :default 2048)
   (tx-buffer-size u32 :default 2048))
 
+(defcomponent network.ethernet
+  :extends network.interface
+  (device dt.node :required t)
+  (mtu u16 :default 1500))
+
 (component ethernet
-  :compatible network.interface
+  :compatible network.ethernet
   :label eth
   :device &dt.label.eth0
   :rx-buffer-size 2048
   :tx-buffer-size 2048)
 ```
 
-Component names establish the hierarchy. Labels provide globally unique reference identities in `comp`: `&comp.eth` refers to the label `eth`, and `(use comp)` makes `&eth` available. References do not implicitly search component names or hierarchical paths.
+Component names establish the hierarchy. Labels provide globally unique reference identities in `comp`: `&comp.eth` refers to the label `eth`, and `(use comp)` makes `&eth` available. A descendant path must start at a label or use the explicit `self` qualifier; there is no implicit search through component names. See [STATIC_CONFIGURATION.md](STATIC_CONFIGURATION.md) for composite scope, visibility, and status.
 
 ### 12.5 Reference types and arrays
 
@@ -718,7 +721,7 @@ Configurations can use qualified references, aliases, or exposed namespaces:
   :rx-buffer-size default-buffer-size)
 ```
 
-The host compiler evaluates constant expressions without BVM execution or dedicated runtime variable storage. Configuration introspection such as `config.sum` and `config.count` is deferred; the initial compiler should avoid unnecessary multi-stage configuration evaluation.
+The host compiler evaluates constant expressions without BVM execution or dedicated runtime variable storage. General configuration queries such as `comp.sum` and `comp.count` are deferred; initial support for property-dependent `comp.prop` expressions is open.
 
 Macros remain available for reuse and compile-time programming. Prefer explicit declarations when they make configuration easier to read.
 
@@ -754,16 +757,17 @@ The `kernel` library is optional and external to the BVM core. Zephyr provides t
 (component gateway
   (component networking
     (component ethernet
-      :compatible network.interface
+      :compatible network.ethernet
       :label eth
       :device &dt.label.eth0
       :rx-buffer-size default-buffer-size
       :tx-buffer-size default-buffer-size)
 
     (component cellular
-      :compatible network.interface
+      :compatible network.cellular
       :label lte
       :device &dt.label.modem0
+      :apn "example"
       :rx-buffer-size 4096
       :tx-buffer-size default-buffer-size))
 
