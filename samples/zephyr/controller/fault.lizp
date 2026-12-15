@@ -1,0 +1,13 @@
+(interface 1)
+(entry-abi :default 0 () void thread)
+(native device.sensor-failed () bool device_sensor_failed :id 1 :effects inline-safe :binding adapter)
+(native device.acknowledge () bool device_acknowledge :id 2 :effects inline-safe :binding adapter)
+(native device.set-fault (bool) void device_set_fault :id 3 :effects inline-safe :binding adapter)
+
+(import device)
+(behavior fault
+  (defvar latched nil :type bool)
+  (defentry-default ()
+    (setf latched (if (device.sensor-failed) t
+                      (if (device.acknowledge) nil latched)))
+    (device.set-fault latched)))

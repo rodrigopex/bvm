@@ -1,0 +1,26 @@
+(interface 1)
+(defnative calc.add
+  :args (i32 i32) :returns i32 :c-function native_add :effects inline-safe :binding frame)
+(defnative calc.sub
+  :args (i32 i32) :returns i32 :c-function native_sub :effects inline-safe :binding frame)
+(defnative calc.mul
+  :args (i32 i32) :returns i32 :c-function native_mul :effects inline-safe :binding frame)
+(defnative calc.div
+  :args (i32 i32) :returns i32 :c-function native_div :effects inline-safe :binding frame)
+(defnative calc.minus
+  :args (i32) :returns i32 :c-function native_minus :effects inline-safe :binding frame)
+(defnative console.print
+  :args (i32) :returns void :c-function native_print :effects nonblocking :binding frame)
+
+(import calc)
+(import console)
+
+(use console)
+
+(behavior calculator
+  (defentry-default ()
+    (print (calc.add 7 3))
+    (print (calc.sub 7 3))
+    (print (calc.mul 7 3))
+    (print (calc.div 7 3))
+    (print (calc.minus 7))))
