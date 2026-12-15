@@ -1,34 +1,102 @@
-# bvm
-Behavior Virtual Machine for embedded systems
+# BVM — Behavior Virtual Machine
 
-Write a behavior in Lizp, let `lizpc` generate a C instance, and run it
-with `bvm_exec_inst(instance, context)`. Target-verified builds verify and
-initialize the instance on first use. Trusted embedded builds check and
-provision it during the firmware build instead.
+BVM runs embedded application policy without a heap or a compiler on the
+device. Keep drivers, device operations, and scheduling in C; write rules such
+as when to start a fan or report a fault in Lizp, a small Lisp-inspired
+language. The `lizpc` host compiler turns `.lizp` source into bytecode and
+generates a C instance with fixed-capacity storage for the firmware build.
+The portable C core does not depend on Zephyr or Lizp.
 
-Start with [BVM Hello World on Zephyr](samples/zephyr/hello/README.md), then
-try the [Lizp calculator](samples/zephyr/calculator/README.md). Both use the
-same API in trusted embedded mode on `qemu_cortex_m3`.
-The [Zephyr counters sample](samples/zephyr/counters/README.md) compares
-shared state across two entries with separate behavior instances, including
-their measured RAM costs.
-The [controller benchmark](samples/zephyr/controller/README.md) compares
-three Lizp policies with a C-only implementation of the same scenario.
-The [host setup sample](samples/host/setup/README.md) shows one native
-configuration call through a generated BVM instance.
-The [heavy host sample](samples/host/heavy/README.md) runs a resumable numeric
-workload in both verified-package and trusted embedded modes.
+## Example: one fan policy, three entry points
 
-For internals, see the [scalar Lizp frontend](frontends/lizp/README.md),
-[package v1 verifier contract](spec/package-v1.md), and
-[ISA v0](spec/isa-v0.md). The raw interpreter entry point is for trusted
-test fixtures only. The [host proof](tests/host_proof/README.md) and
-[scalar setup Ztest](tests/zephyr/setup/README.md) cover lower-level entry
-invocation and verification separately.
-The separate [Lizp macro prototype](lizp-macro-experiment/README.md) produces
-canonical core syntax; it does not yet emit BVM bytecode.
+In the simulated [environmental controller](samples/zephyr/controller/README.md),
+C supplies the temperature and fault status, sets the fan output, and decides
+when each entry runs. Lizp decides when the fan should run:
 
-See [Contributing](CONTRIBUTING.md) for commit and release conventions.
+- **Default entry:** Once per tick, turn the fan off on a fault. Otherwise,
+  use different start and stop temperatures so the fan doesn't toggle around
+  one threshold. After a stop, prevent a restart for the next two ticks.
+- **`low-power` and `normal-power`:** Switch temperature thresholds without
+  resetting the fan state or canceling an active restart delay.
+
+This is the behavior from [`climate.lizp`](samples/zephyr/controller/climate.lizp);
+the interface and typed C binding declarations are omitted here.
+
+```lisp
+(import device)
+(behavior climate
+  (defvar reduced-power nil :type bool)
+  (defvar fan nil :type bool)
+  (defvar restart-delay 0 :type u32)
+  (defentry-default ()
+    (let ((locked (/= restart-delay 0)))
+      (let ((next-fan
+              (if (device.fault) nil
+                (if fan
+                    (> (device.temperature) (if reduced-power 30 26))
+                    (and (not locked)
+                         (>= (device.temperature) (if reduced-power 35 30)))))))
+        (setf restart-delay
+          (if (and fan (not next-fan)) 2
+            (if locked (- restart-delay 1) 0)))
+        (setf fan next-fan)
+        (device.set-fan fan))))
+  (defentry low-power () :returns void
+    (setf reduced-power t))
+  (defentry normal-power () :returns void
+    (setf reduced-power nil)))
+```
+
+[The C caller](samples/zephyr/controller/policy_bvm.c) uses `bvm_exec_inst()`
+for the default entry and `bvm_exec_inst_entry()` with a generated selector
+when the power mode changes. All three entries share the same instance state.
+You can change the thresholds or restart delay in Lizp and rebuild without
+changing the C device code or scheduling.
+
+## Execution and deployment
+
+Each invocation runs synchronously in the caller's context. BVM starts no
+threads and allows only one active invocation per instance. It calls only
+explicitly bound C functions. Fixed VM storage and bounded bytecode execution
+do not guarantee the timing of those functions.
+
+Behaviors currently ship inside the firmware. **Target verification** is the
+default: the device independently checks the embedded package before first
+execution. **Trusted embedded** is opt-in: the build checks the package on the
+host and links the bytecode and bindings directly, without the target package
+verifier. Use it only for behaviors you trust as part of the firmware image.
+Typed Zbus events and runtime replacement, including bytecode-only OTA
+updates, are [planned](PLAN.md), not available today.
+
+## Controller footprint benchmark
+
+The [environmental controller benchmark](samples/zephyr/controller/README.md)
+runs three policies: a sensor fault latch, fan control with hysteresis and
+restart lockout, and status reporting. The C baseline, both BVM builds, and
+`lua_zephyr` all matched the same 26-tick golden trace on the first and
+steady-state passes.
+
+Recorded results on Zephyr v4.5.0 with Zephyr SDK 1.0.1, `qemu_cortex_m3`,
+Picolibc, and size optimization without LTO:
+
+| Measurement | C only | BVM trusted embedded | BVM target verified | `lua_zephyr` |
+|---|---:|---:|---:|---:|
+| Whole firmware flash | 11,820 B | 13,596 B | 19,072 B | 60,896 B |
+| Whole firmware static RAM | 6,648 B | 6,712 B | 8,216 B | 12,696 B |
+| Policy worker stack used, first pass | 192 B | 256 B | 596 B | 768 B |
+| Policy worker stack used, steady pass | 192 B | 256 B | 360 B | 588 B |
+
+For this workload, trusted embedded adds **1,776 B of flash and 64 B of
+static RAM** over C. The Lua build uses precompiled bytecode and includes a
+3,840 B Lua heap in static RAM. All builds reserve the same 2,048 B worker
+stack, already counted in static RAM. The stack figures are observed
+watermarks, not worst-case bounds. This is an emulator footprint comparison,
+not a hardware timing benchmark.
+
+The [checked-in runner](samples/zephyr/controller/README.md#reproduce-on-qemu_cortex_m3)
+reproduces the C and BVM comparison with Minimal libc. The
+[matched Picolibc comparison](samples/zephyr/controller/README.md#matched-lua_zephyr-comparison)
+above is recorded separately; the Lua harness is not included in that runner.
 
 ## Build and run on a host
 
@@ -46,6 +114,9 @@ Use `-DBVM_SANITIZERS=ON` in a separate CMake build directory for ASan/UBSan
 with GCC or Clang. Use `-DBUILD_TESTING=OFF` to build just the C library, with
 no Python dependency.
 
+The [heavy host sample](samples/host/heavy/README.md) runs a resumable numeric
+workload in both verified-package and trusted embedded modes.
+
 For an assembler round trip using a trusted test fixture:
 
 ```sh
@@ -56,6 +127,11 @@ cmp build/host/counter.bvm build/host/counter.roundtrip.bvm
 ```
 
 ## Set up the Zephyr test workspace
+
+For your first BVM firmware build, follow the
+[Hello World sample](samples/zephyr/hello/README.md) after setting up the
+workspace below. The [Lizp calculator](samples/zephyr/calculator/README.md)
+uses the same execution API to call several native arithmetic functions.
 
 With Git and `west` available in the `zephyr` pyenv environment, run:
 
@@ -86,4 +162,13 @@ the verified scalar setup proof in QEMU. The host workflow remains available.
 To check the bootstrap without downloading Zephyr, run
 `PYENV_VERSION=zephyr python3 -B zephyr-test/test_setup.py` from the project root.
 
-See [PLAN.md](PLAN.md) for milestone gates and validation records.
+## Further reading
+
+- [Architecture](PROJECT.md) and [roadmap](PLAN.md), including validation records.
+- [Lizp compiler](frontends/lizp/README.md), [package v1 verifier contract](spec/package-v1.md),
+  and [ISA v0](spec/isa-v0.md). The raw interpreter entry point is for trusted
+  test fixtures only; see the [host proof](tests/host_proof/README.md) for
+  lower-level execution and admission tests.
+- [Archived Lizp macro prototype](lizp-macro-experiment/README.md), which
+  expands syntax but does not emit BVM bytecode.
+- [Contributing](CONTRIBUTING.md) for commit and release conventions.
