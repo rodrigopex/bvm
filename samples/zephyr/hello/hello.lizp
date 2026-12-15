@@ -1,0 +1,11 @@
+(interface 1)
+(defnative console.hello
+  :args () :returns void :c-function hello_native
+  :effects nonblocking :binding frame)
+
+(import console)
+
+(use console)
+
+(behavior hello
+  (hello))

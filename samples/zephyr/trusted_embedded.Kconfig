@@ -1,0 +1,5 @@
+config BVM_TRUSTED_EMBEDDED
+    bool "Run only build-checked firmware-linked behaviors"
+    help
+      Omit the BVM package verifier from the firmware.
+      No separately supplied behavior bytes may be run in this mode.

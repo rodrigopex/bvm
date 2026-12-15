@@ -1,0 +1,17 @@
+(interface 3)
+(entry-abi :default 0 () void thread)
+(native device.status () u32 device_status :id 9 :effects inline-safe :binding adapter)
+(native device.heartbeat () bool device_heartbeat :id 10 :effects inline-safe :binding adapter)
+(native device.report (u32) void device_report :id 11 :effects inline-safe :binding adapter)
+(native lizp.scalar.u32.ne (u32 u32) bool scalar_u32_ne :id 12 :effects inline-safe :binding frame)
+
+(import device)
+(behavior report
+  (defvar last-status 0 :type u32)
+  (defentry-default () :returns void
+    (let ((status (device.status)))
+      (if (or (/= status last-status) (device.heartbeat))
+          (progn (setf last-status status)
+                 (device.report status)
+                 t)
+          nil))))

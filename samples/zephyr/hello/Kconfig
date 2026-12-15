@@ -1,0 +1,4 @@
+mainmenu "BVM Hello World"
+
+source "Kconfig.zephyr"
+rsource "../trusted_embedded.Kconfig"

@@ -1,0 +1,4 @@
+mainmenu "BVM calculator"
+
+source "Kconfig.zephyr"
+rsource "../trusted_embedded.Kconfig"

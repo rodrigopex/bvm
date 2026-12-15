@@ -1,0 +1,26 @@
+(interface 2)
+(entry-abi :default 0 () void thread)
+(entry-abi low-power 1 () void thread)
+(entry-abi normal-power 2 () void thread)
+(native device.temperature () i32 device_temperature :id 4 :effects inline-safe :binding adapter)
+(native device.fault () bool device_fault :id 5 :effects inline-safe :binding adapter)
+(native device.set-fan (bool) void device_set_fan :id 6 :effects inline-safe :binding adapter)
+(native lizp.scalar.i32.ge (i32 i32) bool scalar_i32_ge :id 7 :effects inline-safe :binding frame)
+(native lizp.scalar.i32.gt (i32 i32) bool scalar_i32_gt :id 8 :effects inline-safe :binding frame)
+
+(import device)
+(behavior climate
+  (defvar reduced-power nil :type bool)
+  (defvar fan nil :type bool)
+  (defentry-default ()
+    (setf fan
+      (if (device.fault) nil
+        (let ((temperature (device.temperature)))
+          (if fan
+              (> temperature (if reduced-power 30 26))
+              (>= temperature (if reduced-power 35 30))))))
+    (device.set-fan fan))
+  (defentry low-power () :returns void
+    (setf reduced-power t))
+  (defentry normal-power () :returns void
+    (setf reduced-power nil)))

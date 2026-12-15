@@ -1,0 +1,10 @@
+(interface 2)
+(entry-abi :default 0 () void thread)
+(native counter.add (u32 u32) u32 counter_add :id 1 :effects inline-safe :binding adapter)
+(native counter.print (u32) void counter_print :id 2 :effects nonblocking :binding adapter)
+
+(import counter)
+(behavior plus_one
+  (defvar total 0 :type u32)
+  (defentry-default ()
+    (counter.print (setf total (counter.add total 1)))))
