@@ -226,76 +226,76 @@ Freeze before dependent implementation: deployment encoding/version, endianness,
 
 ## 11. Optional Lizp static configuration backend
 
-**Status:** deferred and not implemented. Use Devicetree, Kconfig, and native C (including C macros) until a concrete Zephyr software configuration use case shows what those tools do not cover. [STATIC_CONFIGURATION.md](STATIC_CONFIGURATION.md) is the authoritative design for schemas, inheritance, composites, references, overlays, and status. The C macro API and implementation sketches below are illustrative. This extension must not block BVM, runtime configuration, Zbus integration or bytecode-only OTA replacement, and does not change the [current implementation phase](PLAN.md#current-phase).
+**Status:** deferred and not implemented. Use Devicetree, Kconfig, and native C (including C macros) until a concrete Zephyr software configuration use case shows what those tools do not cover. [STATIC_CONFIGURATION.md](STATIC_CONFIGURATION.md) is the authoritative design for features, including conditional composition, inferred initialization dependencies, and read-only Devicetree and Kconfig access. It also separates proposed runtime toggles from static selection and native service lifecycle. The implementation sketches below are illustrative. This extension does not change the [current implementation phase](PLAN.md#current-phase).
 
 ### 11.1 Purpose and design principles
 
-Lizp can reuse its Python reader, AST, macro expander and compile-time evaluator to provide a Devicetree-inspired software component configuration mechanism. It addresses the multi-instance software configuration problem discussed in Zephyr [RFC #76902](https://github.com/zephyrproject-rtos/zephyr/issues/76902) and [issue #77638](https://github.com/zephyrproject-rtos/zephyr/issues/77638), without attempting to implement every provisioning requirement or replace Devicetree and Kconfig.
+Lizp can reuse its Python reader, AST, macro expander and compile-time evaluator to provide Devicetree-inspired software feature configuration. It addresses the multi-instance software configuration problem discussed in Zephyr [RFC #76902](https://github.com/zephyrproject-rtos/zephyr/issues/76902) and [issue #77638](https://github.com/zephyrproject-rtos/zephyr/issues/77638), without attempting to implement every provisioning requirement or replace Devicetree and Kconfig.
 
 - Follow familiar Devicetree conventions for compatibility, properties, labels, paths, hierarchy, references, arrays, instance enumeration and overlays.
-- Use `defcomponent` to declare a configuration contract and `component` to declare a configured instance or organizational container. Neither implies a native object, allocation, initialization, thread, subscription or VM.
+- Use `deffeature` to declare a configuration contract and `feature` to declare a configured instance or organizational container. Neither creates a native object, allocation, thread, subscription, or VM.
 - Generate only C preprocessor macros for firmware-facing static configuration. Native C developers decide how to use them and instantiate objects; no target configuration parser, registry or mandatory runtime library.
 - Evaluate and validate static configuration on the host. Support standalone use without BVM, Zephyr, Zbus or Zephlets.
 - Keep configuration graph semantics separate from behavior semantics. The firmware defines capabilities and resource capacities; BVM behavior determines how those capabilities are used and can be independently replaced.
 - Keep the static backend optional and develop it independently. Runtime replacement remains a first-class architectural requirement for BVM.
 
-### 11.2 Component definitions and properties
+### 11.2 Feature definitions and properties
 
 ```lisp
-(defcomponent sampling
+(deffeature sampling
   (buffer-size u32 :required t :min 16 :max 4096)
   (period-ms u32 :default 1000 :min 1)
   (threshold i32 :default 35)
   (enabled bool :default t)
   (calibration (array i32 3) :default '(0 0 0)))
 
-(defcomponent data-recorder
+(deffeature data-recorder
   (sources (array (ref sampling)) :required t :min-len 1 :max-len 8)
   (window-size u32 :default 32))
 ```
 
-A `defcomponent` is a schema, preferably supplied by the corresponding native library. A `component` selects its schema through `:compatible`. Properties use `:property value` syntax and the finalized graph must satisfy its schemas. `:compatible` and `:label` are reserved metadata. `:status` is a built-in `comp.status` property, defaulting to `comp.status.okay`; `enabled` in the example is specific to the sampling schema, not a built-in switch.
+A `deffeature` is a schema, preferably supplied by the corresponding native library. A `feature` selects its schema through `:compatible`. Properties use `:property value` syntax and the finalized graph must satisfy its schemas. `:compatible` and `:label` are reserved metadata. `:status` is a built-in `feat.status` property, defaulting to `feat.status.okay`; `enabled` in the example is specific to the sampling schema, not a built-in switch.
 
 ```lisp
 (defconst default-period (u32 1000))
 
-(component application
-  (component sensors
-    (component indoor
+(feature application
+  (feature sensors
+    (feature indoor
       :compatible sampling
       :label indoor-sensor
       :buffer-size 256
       :period-ms default-period
       :calibration '(0 1 -2))
 
-    (component outdoor
+    (feature outdoor
       :compatible sampling
       :label outdoor-sensor
       :buffer-size 512
       :period-ms (* default-period 2)))
 
-  (component recorder
+  (feature recorder
     :compatible data-recorder
-    :sources '(&comp.indoor-sensor &comp.outdoor-sensor)
+    :sources '(&feat.indoor-sensor &feat.outdoor-sensor)
     :window-size 32))
 ```
 
-Typed and untyped components can have children. Sibling names and global labels must be unique. A labeled component can anchor a descendant reference such as `&comp.indoor.queue`. This hierarchy is separate from schema inheritance: `:extends` makes a derived schema satisfy references to its parent transitively.
+Typed and untyped features can have children. Sibling names and global labels must be unique. A labeled feature can anchor a descendant reference such as `&feat.indoor.queue`. This hierarchy is separate from schema inheritance: `:extends` makes a derived schema satisfy references to its parent transitively.
 
 ### 11.3 References and arrays
 
-Use `&namespace.identifier` in value contexts and `(ref component-type)` as a schema type. See §12 for namespace resolution and native reference types.
+Use `&namespace.identifier` in value contexts and `(ref feature-type)` as a schema type. See §12 for namespace resolution and native reference types.
 
 | Concept | Syntax |
 |---|---|
 | Scalar property | `:priority 5` |
 | Boolean | `:enabled t` or `:enabled nil` |
 | String | `:name "monitor"` |
-| Single reference | `:source &comp.indoor-sensor` |
+| Single reference | `:source &feat.indoor-sensor` |
 | Reference type | `(ref sampling)` |
 | Literal numeric array | `:coefficients '(10 20 30)` |
 | Literal string array | `:names '("a" "b")` |
-| Literal reference array | `:sources '(&comp.a &comp.b &comp.c)` |
+| Literal reference array | `:sources '(&feat.a &feat.b &feat.c)` |
 | Empty array | `:sources '()` (subject to schema bounds) |
 | Variable-length array type | `(array u32)` |
 | Fixed-length array type | `(array u32 4)` |
@@ -306,7 +306,7 @@ Use `&namespace.identifier` in value contexts and `(ref component-type)` as a sc
 
 Array lengths and element types are determined at build time. Enforce exact lengths, `:min-len` and `:max-len` where declared. Variable-length configuration arrays do not imply target heap allocation. Scalar and reference arrays are the initial scope; nested and structured arrays and named fields analogous to Devicetree phandle-array cells are later extensions. Preserve order, including reference-array order; do not silently deduplicate.
 
-References resolve to a labeled component, a descendant of a labeled component, a relative child within a composite, or an explicitly exported native object, subject to the expected schema and reference domain. Resolve forward references against the finalized graph; reject ambiguities, missing targets and incompatible target types. Component references do not automatically imply initialization dependencies or require an acyclic graph; separately model dependency edges when required.
+References resolve to a labeled feature, a descendant of a labeled feature, a relative child within a composite, or an explicitly exported native object. A feature reference retained in a final property, including an array element, implies an initialization dependency on its target. Compile-time-only property reads do not. Native C remains responsible for initialization; cycle handling and generated ordering are still proposed.
 
 ### 11.4 Generated C macros
 
@@ -326,26 +326,25 @@ Proposed public C API (inspired by Devicetree; finalize through compile tests):
 
 | Macro | Purpose |
 |---|---|
-| `LZ_PATH(...)` | Resolve a component by hierarchical path |
-| `LZ_COMPONENTLABEL(label)` | Resolve a global label |
-| `LZ_PROP(comp, prop)` | Retrieve a property |
-| `LZ_PROP_OR(comp, prop, default)` | Retrieve an optional property with fallback |
-| `LZ_COMPONENT_HAS_PROP(comp, prop)` | Test property existence |
-| `LZ_COMPONENT_EXISTS(comp)` | Test component existence |
-| `LZ_PARENT(comp)` / `LZ_CHILD(comp, name)` | Navigate hierarchy |
-| `LZ_FOREACH_CHILD(comp, fn)` | Enumerate direct children |
-| `LZ_FOREACH_COMPAT(compat, fn)` | Enumerate compatible components |
-| `LZ_COUNT(compat)` | Count compatible components |
-| `LZ_REF(comp, prop)` | Retrieve a referenced component identifier |
-| `LZ_REF_BY_IDX(comp, prop, idx)` | Retrieve a reference-array element |
-| `LZ_PROP_LEN(comp, prop)` | Array length |
-| `LZ_PROP_BY_IDX(comp, prop, idx)` | Scalar-array element |
-| `LZ_FOREACH_PROP_ELEM(comp, prop, fn)` | Enumerate property elements |
+| `LZ_PATH(...)` | Resolve a feature by hierarchical path |
+| `LZ_FEATLABEL(label)` | Resolve a global label (preferred spelling) |
+| `LZ_PROP(node_id, prop)` | Retrieve a property |
+| `LZ_PROP_OR(node_id, prop, default)` | Retrieve an optional property with fallback |
+| `LZ_FEAT_EXISTS(node_id)` | Test feature existence |
+| `LZ_PARENT(node_id)` / `LZ_CHILD(node_id, name)` | Navigate hierarchy |
+| `LZ_FOREACH_CHILD(node_id, fn)` | Enumerate direct children |
+| `LZ_FOREACH_COMPAT(compat, fn)` | Enumerate compatible features |
+| `LZ_COUNT(compat)` | Count compatible features |
+| `LZ_REF(node_id, prop)` | Retrieve a referenced feature identifier |
+| `LZ_REF_BY_IDX(node_id, prop, idx)` | Retrieve a reference-array element |
+| `LZ_PROP_LEN(node_id, prop)` | Array length |
+| `LZ_PROP_BY_IDX(node_id, prop, idx)` | Scalar-array element |
+| `LZ_FOREACH_PROP_ELEM(node_id, prop, fn)` | Enumerate property elements |
 
-Status-aware accessors such as `LZ_COMPONENT_HAS_STATUS_OKAY` and `LZ_FOREACH_STATUS_OKAY` are illustrative; effective status and the C API remain open. Start with path, label, property, count, compatible enumeration and array access; add navigation and conditional helpers as needed. Avoid redundant public aliases unless they solve an integration problem.
+Status-aware accessors such as `LZ_FEAT_IS_OKAY` and `LZ_FOREACH_STATUS_OKAY` are illustrative; effective status and the final C API remain open. Start with path, label, property, count, compatible enumeration and array access; add navigation and conditional helpers as needed.
 
 ```c
-#define INDOOR LZ_COMPONENTLABEL(indoor_sensor)
+#define INDOOR LZ_FEATLABEL(indoor_sensor)
 #define RECORDER LZ_PATH(application, recorder)
 #define FIRST_SOURCE LZ_REF_BY_IDX(RECORDER, sources, 0)
 
@@ -358,33 +357,33 @@ _Static_assert(LZ_PROP(FIRST_SOURCE, buffer_size) == 256, "invalid source");
 A component library may provide a native instantiation adapter and use compatible enumeration:
 
 ```c
-#define SAMPLING_FROM_COMPONENT(comp) \
-    SAMPLING_DEFINE(comp, LZ_PROP(comp, buffer_size), LZ_PROP(comp, period_ms))
+#define SAMPLING_FROM_FEATURE(node_id) \
+    SAMPLING_DEFINE(node_id, LZ_PROP(node_id, buffer_size), LZ_PROP(node_id, period_ms))
 
-LZ_FOREACH_COMPAT(sampling, SAMPLING_FROM_COMPONENT)
+LZ_FOREACH_COMPAT(sampling, SAMPLING_FROM_FEATURE)
 ```
 
 The native `SAMPLING_DEFINE` adapter must implement appropriate macro indirection for expanded identifiers. Reference macros produce C preprocessor identities; a native adapter maps those identities to object addresses if necessary. They are not automatically C pointer expressions. For an empty array, emit length 0 and no valid index macros; define a portable C initialization convention rather than relying on zero-length arrays or empty initializers in older C standards. Test C token escaping, signed literals, string literals, path/name encoding collisions (including hyphens versus underscores), two-stage concatenation, empty enumeration and nested macro expansion.
 
 ### 11.5 Compile-time reuse, overlays and graph queries
 
-Use the existing macro system to generate repeated component declarations and reusable software configurations, without extending BVM:
+Use the macro system to generate repeated feature declarations and reusable software configurations, without extending BVM:
 
 ```lisp
 (defmacro sensor (name size period)
-  `(component ,name
+  `(feature ,name
      :compatible sampling
      :buffer-size ,size
      :period-ms ,period))
 
-(component sensors
+(feature sensors
   (sensor indoor 256 1000)
   (sensor outdoor 512 2000))
 ```
 
-Composite `defcomponent` declarations elaborate a subtree per instance, with immutable lexical property bindings and relative references such as `&self.timer`. Both external `(overlay &indoor.timer ...)` and nested `(overlay &self.timer ...)` forms explicitly customize existing components. Duplicate declarations do not silently merge. See the [static configuration design](STATIC_CONFIGURATION.md#7-overlays) for proposed overlay precedence and the open evaluation rules.
+Composite `deffeature` declarations elaborate a subtree per instance, with immutable lexical property bindings and relative references such as `&self.timer`. External and nested overlays explicitly customize existing features. The last assignment wins; precedence layers and loading order remain proposed. See [overlays](STATIC_CONFIGURATION.md#8-overlays) for details.
 
-Compile-time constants and assertions are useful independently of the static backend. `comp.prop` is the agreed syntax for retrieving a typed property; initial availability and dependency evaluation are open. General graph queries such as `comp.count` and `comp.sum` remain deferred. Apply bounded evaluation and expansion, deterministic inputs, and source-aware diagnostics. Resource assertions cover only explicitly modeled resources, not total firmware RAM.
+`feat.prop` is the agreed syntax for retrieving a typed property; initial availability and dependency evaluation are open. General graph queries such as `feat.count` and `feat.sum` remain deferred. Conditional composition is supported by design; an unselected declaration is absent, unlike a statically disabled feature. See [feature predicates](STATIC_CONFIGURATION.md#16-feature-predicates-and-aliases) for existence, static selection, and runtime enablement naming.
 
 ### 11.6 Zbus integration: observers first, channels remain native
 
@@ -393,19 +392,19 @@ Keep existing Zbus channel definitions and message types in C or Protobuf. Expor
 ```lisp
 (import zbus)
 
-(defcomponent zbus.subscriber
+(deffeature zbus.subscriber
   (queue-size u32 :default 8 :min 1)
   (channels (array zbus.channel) :required t :min-len 1))
 
-(component communication
-  (component monitor
+(feature communication
+  (feature monitor
     :compatible zbus.subscriber
     :queue-size 16
     :channels '(&zbus.chan.sensor-chan
                 &zbus.chan.button-chan
                 &zbus.chan.alarm-chan))
 
-  (component recorder
+  (feature recorder
     :compatible zbus.msg-subscriber
     :channels '(&zbus.chan.sensor-chan
                 &zbus.chan.alarm-chan)))
@@ -428,8 +427,8 @@ This behavior uses existing exported interfaces. C explicitly binds the event en
 BVM itself may eventually consume the static configuration backend for resource capacities:
 
 ```lisp
-(component application
-  (component policies-vm
+(feature application
+  (feature policies-vm
     :compatible bvm.instance
     :stack-cells 32
     :state-bytes 64
@@ -437,7 +436,7 @@ BVM itself may eventually consume the static configuration backend for resource 
     :staging-capacity 1024))
 ```
 
-The corresponding `defcomponent bvm.instance` schema declares these properties, and a native adapter explicitly instantiates the storage. The behavior artifact independently declares its resource requirements. The loader and verifier check that they fit before activation. Lizp static configuration is not required for BVM provisioning; ordinary C remains valid.
+The corresponding `deffeature bvm.instance` schema declares these properties, and a native adapter explicitly instantiates the storage. The behavior artifact independently declares its resource requirements. The loader and verifier check that they fit before activation. Lizp static configuration is not required for BVM provisioning; ordinary C remains valid.
 
 Future `:mutable` property metadata may describe which native configuration parameters can change at runtime. All initial values can still be emitted as macros; runtime changes go through exported typed native functions (e.g. `(indoor.config :period-ms 10000)`). A declaration does not generate a runtime setter, grant memory access or allow fixed capacities to change. Native validation is mandatory; partial-update and persistence semantics require explicit interfaces. Provisioning data (e.g. Protobuf or Settings artifacts) may be a future optional backend; it need not be BVM bytecode.
 
@@ -459,7 +458,7 @@ The static backend may consume resolved Devicetree and Kconfig inputs later, inc
 
 If a Zephyr use case justifies this extension, validate it with an independent proof of concept (not a mandatory BVM phase):
 
-1. Extend the shared reader and AST only as needed; parse `defcomponent` and nested `component` declarations with `:compatible` and properties.
+1. Extend the shared reader and AST only as needed; parse `deffeature` and nested `feature` declarations with `:compatible` and properties.
 2. Resolve hierarchy, labels, schema defaults, types and constraints; support quoted scalar arrays and deterministic header generation.
 3. Implement core public C accessors, counts and compatible enumeration. Compile a portable C multi-instance sampling example without Zephyr or BVM; verify no mandatory target configuration storage or runtime code is generated.
 4. Add typed `&` references, reference arrays and exported native reference namespaces. Test forward references, invalid types, missing targets, collisions and ordered arrays.
@@ -491,8 +490,8 @@ Lizp should preserve the simplicity of Lisp while maintaining familiarity with c
 Lizp adopts `&` as the prefix for symbolic references. The canonical syntax is `&namespace.identifier`. Namespaces can be hierarchical.
 
 ```lisp
-&comp.eth
-&comp.cloud
+&feat.eth
+&feat.cloud
 &dt.label.uart0
 &zbus.chan.sensor-data
 &zbus.obs.monitor
@@ -500,7 +499,7 @@ Lizp adopts `&` as the prefix for symbolic references. The canonical syntax is `
 
 | Namespace | Purpose |
 |---|---|
-| `comp` | Lizp component labels |
+| `feat` | Lizp feature labels and configuration operations |
 | `dt.label` | Devicetree node labels |
 | `zbus.chan` | Native Zbus channels |
 | `zbus.obs` | Native Zbus observers |
@@ -540,23 +539,23 @@ These expressions are lexically valid Common Lisp symbols; their reference seman
 
 (zb.pub &zb.chan.alarm :active t)
 
-(component monitor
+(feature monitor
   :compatible zb.msg-subscriber
   :queue-size 16
   :channels '(&zb.chan.sensor-data
               &zb.chan.power-status))
 ```
 
-Aliases qualify exported functions, types, component definitions, and reference namespaces; they also work in component compatibility declarations and property types. An alias does not create a new namespace or change canonical identity. `&zbus.chan.sensor-data` and `&zb.chan.sensor-data` resolve to the same object, and the original qualifier remains available.
+Aliases qualify exported functions, types, feature schemas, and reference namespaces; they also work in feature compatibility declarations and property types. An alias does not create a new namespace or change canonical identity. `&zbus.chan.sensor-data` and `&zb.chan.sensor-data` resolve to the same object, and the original qualifier remains available.
 
 #### Use
 
 ```lisp
 (import zbus)
-(use comp)
+(use feat)
 (use zbus.chan)
 
-&comp.eth
+&feat.eth
 &eth
 
 &zbus.chan.sensor-data
@@ -580,7 +579,7 @@ Aliases qualify exported functions, types, component definitions, and reference 
 (import kernel as k)
 (import zbus as zb)
 
-(use comp)
+(use feat)
 (use zb.chan)
 
 (zb.pub &alarm :active t)
@@ -614,17 +613,17 @@ Each of the following calls resolves to the same operation and channel when the 
 - The compiler retains the canonical, fully qualified identity of every resolved declaration and reference.
 - Namespace management introduces no BVM instructions or runtime overhead.
 
-For example, if both `comp` and `zbus.obs` export `monitor`, this reference is ambiguous:
+For example, if both `feat` and `zbus.obs` expose `monitor`, this reference is ambiguous:
 
 ```lisp
 (import zbus)
-(use comp)
+(use feat)
 (use zbus.obs)
 
 &monitor
 ```
 
-The developer must choose `&comp.monitor` or `&zbus.obs.monitor`. Selective symbol imports and more advanced namespace management are deferred.
+The developer must choose `&feat.monitor` or `&zbus.obs.monitor`. Selective symbol imports and more advanced namespace management are deferred.
 
 #### Namespace syntax summary
 
@@ -634,25 +633,25 @@ The developer must choose `&comp.monitor` or `&zbus.obs.monitor`. Selective symb
 | `(import kernel as k)` | Import a library with an alias |
 | `(use kernel)` | Expose a library namespace |
 | `(use k)` | Expose a namespace through an alias |
-| `(use comp)` | Expose component labels |
+| `(use feat)` | Expose feature labels |
 | `(use zbus.chan)` | Expose a specific subnamespace |
 | `(use zb.chan)` | Expose a subnamespace through an alias |
 
-### 12.4 Explicit component configuration
+### 12.4 Explicit feature configuration
 
-Static configuration uses `defcomponent` for schemas and `component` for instances. Use terminology familiar to Devicetree developers: components, properties, compatibility, labels, references, and hierarchy. Prefer explicit property declarations to macros that hide configuration details behind positional arguments.
+Static configuration uses `deffeature` for schemas and `feature` for instances. A nested feature is a subfeature, not a separate declaration form. Prefer explicit property declarations to macros that hide configuration details behind positional arguments.
 
 ```lisp
-(defcomponent network.interface
+(deffeature network.interface
   (rx-buffer-size u32 :default 2048)
   (tx-buffer-size u32 :default 2048))
 
-(defcomponent network.ethernet
+(deffeature network.ethernet
   :extends network.interface
   (device dt.node :required t)
   (mtu u16 :default 1500))
 
-(component ethernet
+(feature ethernet
   :compatible network.ethernet
   :label eth
   :device &dt.label.eth0
@@ -660,14 +659,14 @@ Static configuration uses `defcomponent` for schemas and `component` for instanc
   :tx-buffer-size 2048)
 ```
 
-Component names establish the hierarchy. Labels provide globally unique reference identities in `comp`: `&comp.eth` refers to the label `eth`, and `(use comp)` makes `&eth` available. A descendant path must start at a label or use the explicit `self` qualifier; there is no implicit search through component names. See [STATIC_CONFIGURATION.md](STATIC_CONFIGURATION.md) for composite scope, visibility, and status.
+Feature names establish the hierarchy. Labels provide globally unique reference identities in `feat`: `&feat.eth` refers to the label `eth`, and `(use feat)` makes `&eth` available. A descendant path must start at a label or use the explicit `self` qualifier; there is no implicit search through feature names. See [STATIC_CONFIGURATION.md](STATIC_CONFIGURATION.md) for composite scope, visibility, and status.
 
 ### 12.5 Reference types and arrays
 
-`ref` is a schema type constructor for typed component references.
+`ref` is a schema type constructor for typed feature references.
 
 ```lisp
-(defcomponent mqtt.client
+(deffeature mqtt.client
   (interfaces (array (ref network.interface)) :required t)
   (host string :required t)
   (port u16 :default 8883))
@@ -678,15 +677,15 @@ Quoted lists represent literal configuration arrays:
 ```lisp
 :thresholds '(10 20 30)
 :topics '("telemetry" "commands")
-:interfaces '(&comp.eth &comp.lte)
+:interfaces '(&feat.eth &feat.lte)
 ```
 
-With `(use comp)`, the last property can be written `:interfaces '(&eth &lte)`. Configuration elaboration resolves references inside quoted static arrays; it does not perform ordinary Lisp evaluation of quoted expressions.
+With `(use feat)`, the last property can be written `:interfaces '(&eth &lte)`. Configuration elaboration resolves references inside quoted static arrays; it does not perform ordinary Lisp evaluation of quoted expressions.
 
 Native integrations provide their own reference types:
 
 ```lisp
-(defcomponent zbus.msg-subscriber
+(deffeature zbus.msg-subscriber
   (queue-size u32 :default 8)
   (channels (array zbus.channel) :required t))
 ```
@@ -697,7 +696,7 @@ Configurations can use qualified references, aliases, or exposed namespaces:
 (import zbus as zb)
 (use zb.chan)
 
-(component monitor
+(feature monitor
   :compatible zb.msg-subscriber
   :queue-size 16
   :channels '(&sensor-data
@@ -706,7 +705,7 @@ Configurations can use qualified references, aliases, or exposed namespaces:
 
 ### 12.6 Compile-time constants
 
-`defconst` defines named compile-time constants. Constants can be used directly in component properties.
+`defconst` defines named compile-time constants. Constants can be used directly in feature properties.
 
 ```lisp
 (defconst default-buffer-size (u32 2048))
@@ -716,12 +715,12 @@ Configurations can use qualified references, aliases, or exposed namespaces:
 (defconst buffer-size
   (* sample-count sample-size))
 
-(component ethernet
+(feature ethernet
   :compatible network.interface
   :rx-buffer-size default-buffer-size)
 ```
 
-The host compiler evaluates constant expressions without BVM execution or dedicated runtime variable storage. General configuration queries such as `comp.sum` and `comp.count` are deferred; initial support for property-dependent `comp.prop` expressions is open.
+The host compiler evaluates constant expressions without BVM execution or dedicated runtime variable storage. General configuration queries such as `feat.sum` and `feat.count` are deferred; initial support for property-dependent `feat.prop` expressions is open.
 
 Macros remain available for reuse and compile-time programming. Prefer explicit declarations when they make configuration easier to read.
 
@@ -748,22 +747,22 @@ The `kernel` library is optional and external to the BVM core. Zephyr provides t
 (import mqtt)
 (import dt)
 
-(use comp)
+(use feat)
 (use zb.chan)
 
 (defconst default-buffer-size (u32 2048))
 
 ;; Static software configuration.
-(component gateway
-  (component networking
-    (component ethernet
+(feature gateway
+  (feature networking
+    (feature ethernet
       :compatible network.ethernet
       :label eth
       :device &dt.label.eth0
       :rx-buffer-size default-buffer-size
       :tx-buffer-size default-buffer-size)
 
-    (component cellular
+    (feature cellular
       :compatible network.cellular
       :label lte
       :device &dt.label.modem0
@@ -771,14 +770,14 @@ The `kernel` library is optional and external to the BVM core. Zephyr provides t
       :rx-buffer-size 4096
       :tx-buffer-size default-buffer-size))
 
-  (component telemetry
+  (feature telemetry
     :compatible mqtt.client
     :label cloud
     :interfaces '(&eth &lte)
     :host "broker.example.com"
     :port 8883)
 
-  (component monitor
+  (feature monitor
     :compatible zb.msg-subscriber
     :label monitor
     :queue-size 16
@@ -813,11 +812,11 @@ This example illustrates the language design, not a shipped networking API or pr
 
 ### 12.9 Compiler architecture implications
 
-The compiler provides generic namespace and reference resolution. The component configuration subsystem handles `comp`; native integrations register additional namespaces, exports, types, and reference resolvers.
+The compiler provides generic namespace and reference resolution. The static configuration subsystem handles `feat`; native integrations register additional namespaces, exports, types, and reference resolvers.
 
 | Integration | Registered namespaces |
 |---|---|
-| Component configuration | `comp` |
+| Feature configuration | `feat` |
 | Devicetree | `dt.label` |
 | Zbus | `zbus`, `zbus.chan`, `zbus.obs` |
 | Kernel | `kernel` |
@@ -831,9 +830,9 @@ The static backend translates resolved references into C preprocessor identifier
 
 ### 12.10 Language server and developer tooling
 
-A future language server should share the compiler's parser and semantic analysis. Potential capabilities include namespace and alias completion, type-aware reference and property completion, navigation to component labels and native declarations, diagnostics for unknown or ambiguous references and type mismatches, hover information for native operations, component graph visualization, and static resource reports.
+A future language server should share the compiler's parser and semantic analysis. Potential capabilities include namespace and alias completion, type-aware reference and property completion, navigation to feature labels and native declarations, diagnostics for unknown or ambiguous references and type mismatches, hover information for native operations, feature graph visualization, and static resource reports.
 
-With `(import zbus as zb)`, `(use zb.chan)`, and `(use comp)`, typing `&` could suggest exposed references, while `&zb.chan.` could suggest only exported Zbus channels. For a property of type `(ref network.interface)`, completion could restrict candidates to compatible component labels.
+With `(import zbus as zb)`, `(use zb.chan)`, and `(use feat)`, typing `&` could suggest exposed references, while `&zb.chan.` could suggest only exported Zbus channels. For a property of type `(ref network.interface)`, completion could restrict candidates to compatible feature labels.
 
 The language server is not required for the initial compiler.
 
@@ -843,15 +842,15 @@ Static configuration and runtime behaviors share the frontend, namespace system,
 
 | Static configuration | Runtime behavior |
 |---|---|
-| `defcomponent` | `behavior` |
-| `component` | `defentry` |
+| `deffeature` | `behavior` |
+| `feature` | `defentry` |
 | Properties | Native operations |
 | Static references | Typed native handles |
 | C preprocessor macros | BVM bytecode |
 | Firmware build time | Runtime execution |
 | Statically allocated resources | OTA-replaceable logic |
 
-The proposed static backend would emit only C preprocessor macros for firmware; native C libraries would still instantiate components, allocate memory, and initialize objects. The runtime backend emits BVM bytecode that operates within resources and native capabilities provisioned by Zephyr firmware. Static configuration remains independent and deferred; independently deployable runtime behavior is the primary objective of Lizp/BVM.
+Static and runtime declarations may share a `.lizp` file; the selected backend still determines the output. The proposed static backend emits only C preprocessor macros, with no BVM dependency. Native C owns instantiation and initialization. The runtime backend emits BVM bytecode that uses resources and native capabilities provisioned by the firmware. Independently deployable behavior remains the primary objective; the static backend remains deferred.
 
 ### 12.12 Consolidated language decisions
 
@@ -862,16 +861,16 @@ The proposed static backend would emit only C preprocessor macros for firmware; 
 | Namespace exposure | `(use kernel)` |
 | Subnamespace exposure | `(use zbus.chan)` |
 | Aliased subnamespace exposure | `(use zb.chan)` |
-| Component schema | `defcomponent` |
-| Component instance | `component` |
+| Feature schema | `deffeature` |
+| Feature instance | `feature` |
 | Compatibility | `:compatible network.interface` |
 | Component label | `:label eth` |
-| Qualified component reference | `&comp.eth` |
-| Unqualified component reference | `&eth` |
+| Qualified feature reference | `&feat.eth` |
+| Unqualified feature reference | `&eth` |
 | Native channel reference | `&zbus.chan.sensor-data` |
 | Aliased native reference | `&zb.chan.sensor-data` |
 | Devicetree reference | `&dt.label.uart0` |
-| Typed component reference | `(ref network.interface)` |
+| Typed feature reference | `(ref network.interface)` |
 | Literal array | `'(10 20 30)` |
 | Reference array | `'(&eth &lte)` |
 | Compile-time constant | `(defconst size 2048)` |

@@ -56,7 +56,7 @@ The compiler infers types from literals, variable initializers, function argumen
 
 An integer literal starts as a compile-time integer. It takes the expected type when its value fits, including in native arguments, initializers, properties, and arithmetic. For example, `1000` in `(kernel.sleep 1000)` takes `u32` if the exported signature expects `u32`. Without context it defaults to `i32`; an out-of-range literal is an error, not a request for automatic widening. A floating-point literal takes an expected floating-point type or defaults to `f32`. Convert directly from the literal to the expected precision, including in an explicit form such as `(f64 3.14)`, without first rounding to `f32`.
 
-`defvar` uses `:type`, function signatures can annotate parameters as `(name type)` and results with `:returns`, `let` can infer from each initializer, and `defcomponent` declares property types explicitly. A typed event field such as `ev.temperature` can supply an inferred local or parameter type.
+`defvar` uses `:type`, function signatures can annotate parameters as `(name type)` and results with `:returns`, `let` can infer from each initializer, and `deffeature` declares property types explicitly. A typed event field such as `ev.temperature` can supply an inferred local or parameter type.
 
 ## 3. Conversions and mixed-type expressions
 
@@ -115,7 +115,7 @@ Static configuration and runtime behaviors share the type system, not necessaril
 | Floating point and bitwise operations | Host evaluation | When provided by the target |
 | Strings and arrays | Schema-validated values | Bounded storage, when supported |
 | Structured data | Typed configuration | Statically allocated or borrowed |
-| Component and native references | Symbolic identities | Typed handles or binding IDs, when exported |
+| Feature and native references | Symbolic identities | Typed handles or binding IDs, when exported |
 | Enums and distinct types | Supported by design | Supported by design; representation follows the underlying type |
 | Arbitrary lists and arbitrary-precision integers | Compile-time only | Not supported |
 | Optional values | Deferred | Deferred |
@@ -129,7 +129,7 @@ Strings use C-compatible null termination. Runtime strings must have bounded sto
 
 ### Non-nullable references and native channels
 
-`(type.ref network.interface)` (or `(ref network.interface)`) constrains a component reference to a compatible schema. A component whose schema extends `network.interface` satisfies the constraint, transitively. See [schema inheritance](STATIC_CONFIGURATION.md#3-schema-inheritance) for the configuration rules. References are opaque and statically typed. `&comp.eth` may have type `(ref network.interface)`, `&comp.cloud` type `(ref mqtt.client)`, `&dt.label.uart0` type `dt.node`, and `&zbus.obs.monitor` type `zbus.observer`. No reference grants raw memory access or pointer arithmetic. A usable static reference does not imply a corresponding runtime export.
+`(type.ref network.interface)` (or `(ref network.interface)`) constrains a feature reference to a compatible schema. A feature whose schema extends `network.interface` satisfies the constraint, transitively. See [schema inheritance](STATIC_CONFIGURATION.md#4-schema-inheritance) for the configuration rules. References are opaque and statically typed. `&feat.eth` may have type `(ref network.interface)`, `&feat.cloud` type `(ref mqtt.client)`, `&dt.label.uart0` type `dt.node`, and `&zbus.obs.monitor` type `zbus.observer`. No reference grants raw memory access or pointer arithmetic. A usable static reference does not imply a corresponding runtime export.
 
 References are non-nullable and must identify valid declared objects. `(defvar channel nil :type zbus.channel)` is a compilation error: `nil` is Boolean false, not an absent object. Native integrations must not expose unchecked null handles as valid references. Optional values are deferred; operations that can fail to supply a valid reference must use an explicit status or error contract, whose details belong to the native error-handling specification.
 
