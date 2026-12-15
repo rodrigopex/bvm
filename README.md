@@ -26,6 +26,8 @@ invocation and verification separately.
 The separate [Lizp macro prototype](lizp-macro-experiment/README.md) produces
 canonical core syntax; it does not yet emit BVM bytecode.
 
+See [Contributing](CONTRIBUTING.md) for commit and release conventions.
+
 ## Build and run on a host
 
 With CMake 3.20+, a C11 compiler and Python 3.10+:
