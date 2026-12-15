@@ -97,3 +97,29 @@ second independent verifier. The target retains caller-context, busy,
 bytecode bounds, and native frame count checks. It does not track native
 effects or recheck native result scalar types at runtime. The firmware
 build and linked image are the trust boundary.
+
+## Matched `lua_zephyr` comparison
+
+All four variants below use Picolibc, the same Zephyr SDK and board as
+above, size optimization without LTO, and the same C device, scenario,
+console trace, and 2,048 B policy worker stack. All four matched the
+26-tick golden trace on both passes. The C and BVM variants were rebuilt
+with Picolibc rather than comparing Lua against the Minimal libc builds above.
+
+| Measurement | C baseline | Trusted embedded | Target verified | `lua_zephyr` |
+|---|---:|---:|---:|---:|
+| Whole firmware flash | 11,820 B | 13,596 B | 19,072 B | 60,896 B |
+| Whole firmware static RAM | 6,648 B | 6,712 B | 8,216 B | 12,696 B |
+| Policy worker stack used, first pass | 192 B | 256 B | 596 B | 768 B |
+| Policy worker stack used, steady pass | 192 B | 256 B | 360 B | 588 B |
+
+The [`lua_zephyr` build](https://github.com/zano-systems/lua_zephyr/tree/fef85a7ef3810525fd81ad310453112a652d54c9)
+uses Lua 5.5.0 and stripped, precompiled bytecode. It calls the same three
+policies in order through the same native device operations, using one Lua
+state on the shared policy worker. It does not use the source parser,
+standard libraries, Lua Zbus bindings, REPL, filesystem, or async scheduler.
+The module still selects Zbus; its unused subscriber pool was set to one
+buffer. The 3,840 B private Lua heap is included in static RAM. It was the
+smallest tested heap that ran both passes without an allocation failure.
+These are measurements of this firmware, not universal runtime minima.
+The Lua harness is not part of the checked-in benchmark runner.
