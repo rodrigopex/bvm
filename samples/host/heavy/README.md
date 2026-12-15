@@ -51,3 +51,35 @@ C bindings. Verifier scratch is generated provisioning for the verified
 variant. Trusted embedded checks the package at build time and omits that
 buffer. These figures are compiler resource counts, not whole-firmware
 flash or RAM measurements.
+
+## Recorded Zephyr footprint baseline
+
+The following measurements are from `qemu_cortex_m3` with Zephyr v4.5.0,
+Zephyr SDK 1.0.1, Picolibc, and size optimization without LTO. All three
+firmware variants used the same scheduling and result checks as the host
+runner. They produced identical traces for all ten jobs and passed the
+completion-tick, pause/resume, and reset checks.
+
+| Measurement | Trusted embedded BVM | Target-verified BVM | `lua_zephyr` |
+|---|---:|---:|---:|
+| Whole firmware flash | 15,280 B | 20,432 B | 60,596 B |
+| Whole firmware static RAM | 5,440 B | 15,208 B | 11,648 B |
+| Observed main-thread stack use | 336 B | 668 B | 840 B |
+| Reserved verifier scratch | 0 B | 9,684 B | — |
+| Reserved private Lua heap | — | — | 4,160 B |
+
+Flash and static RAM are from the linker memory-region summary. Static RAM
+already includes the shared 2,048 B main-thread stack reservation and any
+verifier scratch or Lua heap. Stack use is an observed watermark, not a
+worst-case bound. Target-verified BVM uses 3,560 B more static RAM than Lua
+in this build; it keeps verifier scratch reserved after first use.
+
+The Lua variant used `lua_zephyr` at `fef85a7`, with one Lua 5.5.0 state,
+stripped precompiled bytecode, and no standard libraries. It implemented
+this resumable scalar workload, not the upstream script that creates strings
+and tables. The module still selected Zbus, with its unused subscriber pool
+sized to one buffer. The 4,160 B heap was the smallest tested size that
+completed without an allocation failure.
+
+This table preserves the measured baseline. The checked-in `run.sh` reruns
+the host checks only; the temporary Zephyr and Lua harnesses are not included.
