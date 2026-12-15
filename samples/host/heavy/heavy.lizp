@@ -1,0 +1,91 @@
+;; Each default entry processes ten items. C schedules the calls and records
+;; completed jobs. All progress and workload decisions live in this behavior.
+(interface 50)
+(entry-abi :default 0 () void thread)
+(entry-abi pause 1 () void thread)
+(entry-abi resume 2 () void thread)
+(entry-abi reset 3 () void thread)
+
+(defnative workload.publish
+  :args (i32 i32 i32) :returns void :c-function heavy_publish
+  :id 1 :effects inline-safe :binding adapter)
+(defnative workload.even
+  :args (i32) :returns bool :c-function heavy_even
+  :id 2 :effects inline-safe :binding adapter)
+(defnative lizp.scalar.i32.add
+  :args (i32 i32) :returns i32 :c-function heavy_add
+  :id 3 :effects inline-safe :binding frame)
+(defnative lizp.scalar.i32.sub
+  :args (i32 i32) :returns i32 :c-function heavy_sub
+  :id 4 :effects inline-safe :binding frame)
+(defnative lizp.scalar.i32.mul
+  :args (i32 i32) :returns i32 :c-function heavy_mul
+  :id 5 :effects inline-safe :binding frame)
+(defnative lizp.scalar.i32.eq
+  :args (i32 i32) :returns bool :c-function heavy_equal
+  :id 6 :effects inline-safe :binding frame)
+(defnative lizp.scalar.i32.lt
+  :args (i32 i32) :returns bool :c-function heavy_less
+  :id 7 :effects inline-safe :binding frame)
+
+(import workload)
+
+(behavior heavy
+  (defvar job 0 :type i32)
+  (defvar cursor 0 :type i32)
+  (defvar score 0 :type i32)
+  (defvar weighted-sum 0 :type i32)
+  (defvar letter 0 :type i32)
+  (defvar letter-sum 0 :type i32)
+  (defvar reducing nil :type bool)
+  (defvar paused nil :type bool)
+
+  (defun clear-job () :returns void
+    (setf cursor 0)
+    (setf score 0)
+    (setf weighted-sum 0)
+    (setf letter 0)
+    (setf letter-sum 0)
+    (setf reducing nil))
+
+  (defun sample-chunk () :returns void
+    (dotimes (unused 10)
+      (setf cursor (+ cursor 1))
+      (setf score (+ score (- (* cursor cursor) cursor)))
+      ;; Track the ASCII sum of the generated characters in constant space.
+      (setf letter (if (= letter 25) 0 (+ letter 1)))
+      (setf letter-sum (+ letter-sum (+ 65 letter))))
+    (when (= cursor 50)
+      ;; Lua's depth-10 recursive term is 1 + sum(1..10).
+      ;; The job index varies parity so both reduction branches get exercised.
+      (setf score (+ score (+ 56 job)))
+      (setf cursor 0)
+      (setf reducing t)))
+
+  (defun reduce-chunk () :returns void
+    (dotimes (unused 10)
+      (setf cursor (+ cursor 1))
+      (let ((value (* cursor score)))
+        (setf weighted-sum
+          (if (workload.even value)
+              (+ weighted-sum value)
+              (- weighted-sum value)))))
+    (when (= cursor 200)
+      (workload.publish job (+ (+ score weighted-sum) 50) letter-sum)
+      (setf job (+ job 1))
+      (clear-job)))
+
+  (defentry-default () :returns void
+    (when (and (not paused) (< job 10))
+      (if reducing (reduce-chunk) (sample-chunk))))
+
+  (defentry pause () :returns void
+    (setf paused t))
+
+  (defentry resume () :returns void
+    (setf paused nil))
+
+  (defentry reset () :returns void
+    (setf job 0)
+    (setf paused nil)
+    (clear-job)))

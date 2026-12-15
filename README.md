@@ -16,6 +16,8 @@ The [controller benchmark](samples/zephyr/controller/README.md) compares
 three Lizp policies with a C-only implementation of the same scenario.
 The [host setup sample](samples/host/setup/README.md) shows one native
 configuration call through a generated BVM instance.
+The [heavy host sample](samples/host/heavy/README.md) runs a resumable numeric
+workload in both verified-package and trusted embedded modes.
 
 For internals, see the [scalar Lizp frontend](frontends/lizp/README.md),
 [package v1 verifier contract](spec/package-v1.md), and
