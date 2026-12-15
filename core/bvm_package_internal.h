@@ -1,0 +1,78 @@
+#ifndef BVM_PACKAGE_INTERNAL_H
+#define BVM_PACKAGE_INTERNAL_H
+
+#include "bvm_internal.h"
+
+/* Run a prepared instance; used by bvm_exec_inst and conformance tests.
+ * NULL id selects exactly ID 0. Argument cells must be live through the copy
+ * and disjoint from writable VM storage. Callers serialize invocations and
+ * result reads; the busy guard only rejects reentrancy. */
+enum bvm_status bvm_exec_entry(struct bvm_package_instance *instance,
+                               const uint32_t *id, enum bvm_call_context context,
+                               const uint32_t *args, size_t argc);
+
+enum {
+    BVM_PACKAGE_HEADER_SIZE = 50,
+    BVM_PACKAGE_ENTRY_PREFIX = 13,
+    BVM_PACKAGE_SLOT_SIZE = 5,
+    BVM_PACKAGE_IMPORT_PREFIX = 7,
+};
+
+struct bvm_package_entry {
+    const uint8_t *code;
+    uint32_t id;
+    uint16_t length;
+    uint16_t stack;
+    uint16_t fuel;
+    uint8_t profile;
+    struct bvm_signature signature;
+};
+
+struct bvm_entry_cursor {
+    const uint8_t *record;
+    const uint8_t *code;
+};
+
+static inline size_t bvm_signature_size(struct bvm_signature sig)
+{
+    return (size_t)sig.argc + sig.resultc;
+}
+
+static inline struct bvm_entry_cursor bvm_package_entries(const struct bvm_verified_package *view)
+{
+    return (struct bvm_entry_cursor){view->private_bytes + BVM_PACKAGE_HEADER_SIZE,
+                                     view->private_code};
+}
+
+/* Only use after framing has validated all entry records and code slices. */
+static inline struct bvm_package_entry bvm_package_next_entry(struct bvm_entry_cursor *cursor)
+{
+    const uint8_t *p = cursor->record;
+    const struct bvm_package_entry entry = {
+        .code = cursor->code,
+        .id = bvm_read_u32(p),
+        .length = bvm_read_u16(p + 4),
+        .stack = bvm_read_u16(p + 6),
+        .fuel = bvm_read_u16(p + 8),
+        .profile = p[10],
+        .signature = {p[11], p[12], p + BVM_PACKAGE_ENTRY_PREFIX},
+    };
+    cursor->record += BVM_PACKAGE_ENTRY_PREFIX + bvm_signature_size(entry.signature);
+    cursor->code += entry.length;
+    return entry;
+}
+
+static inline bool bvm_package_workspace_fits(size_t capacity, uint16_t length,
+                                               uint16_t count, uint16_t stack)
+{
+    /* All wire factors fit 16 bits, and the mathematical total fits 64. */
+    const uint_least64_t quota = 2u * (uint_least64_t)length +
+                                 (uint_least64_t)count * (4u + (uint_least64_t)stack) +
+                                 stack;
+    return quota <= capacity;
+}
+
+enum bvm_package_admission bvm_package_verify_code(const struct bvm_verified_package *view,
+                                                    uint8_t *scratch, size_t scratch_size);
+
+#endif

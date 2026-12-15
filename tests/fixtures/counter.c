@@ -1,4 +1,4 @@
-#include "bvm.h"
+#include "bvm_internal.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -45,7 +45,7 @@ static const struct bvm_native counter_natives[] = {
 
 static bool step(struct bvm *vm, uint32_t count, uint32_t reached)
 {
-    if (bvm_execute(vm) != BVM_OK || vm->result_count != 2 ||
+    if (bvm_exec_raw(vm) != BVM_OK || vm->result_count != 2 ||
         vm->stack[0] != count || vm->stack[1] != reached || vm->data[0] != count) {
         fprintf(stderr, "counter: expected count=%" PRIu32 ", reached=%" PRIu32 "\n",
                 count, reached);
@@ -75,7 +75,7 @@ int main(void)
         return 1;
     }
     counter_b = UINT32_MAX - 1;
-    if (!step(&b, UINT32_MAX, 1) || bvm_execute(&b) != BVM_ERR_NATIVE ||
+    if (!step(&b, UINT32_MAX, 1) || bvm_exec_raw(&b) != BVM_ERR_NATIVE ||
         b.result_count != 0 || b.busy || counter_b != UINT32_MAX || counter_a != 4) {
         fprintf(stderr, "counter: checked overflow or instance isolation failed\n");
         return 1;
