@@ -1,8 +1,28 @@
 # bvm
 Behavior Virtual Machine for embedded systems
 
-The portable C11 VM and Python assembler implement [ISA v0](spec/isa-v0.md)
-for **trusted host fixtures only**. There is no deployment verifier yet.
+Write a behavior in Lizp, let `lizpc` generate a C instance, and run it
+with `bvm_exec_inst(instance, context)`. Target-verified builds verify and
+initialize the instance on first use. Trusted embedded builds check and
+provision it during the firmware build instead.
+
+Start with [BVM Hello World on Zephyr](samples/zephyr/hello/README.md), then
+try the [Lizp calculator](samples/zephyr/calculator/README.md). Both use the
+same API in trusted embedded mode on `qemu_cortex_m3`.
+The [Zephyr counters sample](samples/zephyr/counters/README.md) compares
+shared state across two entries with separate behavior instances, including
+their measured RAM costs.
+The [controller benchmark](samples/zephyr/controller/README.md) compares
+three Lizp policies with a C-only implementation of the same scenario.
+The [host setup sample](samples/host/setup/README.md) shows one native
+configuration call through a generated BVM instance.
+
+For internals, see the [scalar Lizp frontend](frontends/lizp/README.md),
+[package v1 verifier contract](spec/package-v1.md), and
+[ISA v0](spec/isa-v0.md). The raw interpreter entry point is for trusted
+test fixtures only. The [host proof](tests/host_proof/README.md) and
+[scalar setup Ztest](tests/zephyr/setup/README.md) cover lower-level entry
+invocation and verification separately.
 The separate [Lizp macro prototype](lizp-macro-experiment/README.md) produces
 canonical core syntax; it does not yet emit BVM bytecode.
 
@@ -14,20 +34,18 @@ With CMake 3.20+, a C11 compiler and Python 3.10+:
 cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Release
 cmake --build build/host
 ctest --test-dir build/host --output-on-failure
-./build/host/bvm_counter
+./build/host/bvm_setup_sample
 ```
 
-The sample embeds bytecode generated from `samples/host/counter.asm`. It
-increments a persistent counter in each of two independent VM instances and
-reports whether the count reached three. It takes no external bytecode input.
+The sample prints `Sampling period: 1000 ms`.
 Use `-DBVM_SANITIZERS=ON` in a separate CMake build directory for ASan/UBSan
 with GCC or Clang. Use `-DBUILD_TESTING=OFF` to build just the C library, with
 no Python dependency.
 
-For a raw bytecode round trip:
+For an assembler round trip using a trusted test fixture:
 
 ```sh
-python3 tools/bvm_asm.py assemble samples/host/counter.asm build/host/counter.bvm
+python3 tools/bvm_asm.py assemble tests/fixtures/counter.asm build/host/counter.bvm
 python3 tools/bvm_asm.py disassemble build/host/counter.bvm build/host/counter.roundtrip.asm
 python3 tools/bvm_asm.py assemble build/host/counter.roundtrip.asm build/host/counter.roundtrip.bvm
 cmp build/host/counter.bvm build/host/counter.roundtrip.bvm
@@ -58,8 +76,9 @@ With those prerequisites, from `ws/`:
 PYENV_VERSION=zephyr west build -b qemu_cortex_m3 zephyr/samples/hello_world -p auto -- -DCONFIG_MINIMAL_LIBC=y
 ```
 
-This verifies the Zephyr workspace, not the BVM runtime. The BVM Ztest
-adapter is a separate step; the host test workflow above remains available.
+This verifies the Zephyr workspace, not the BVM runtime. Follow the
+[BVM Ztest app instructions](tests/zephyr/setup/README.md) to reproduce
+the verified scalar setup proof in QEMU. The host workflow remains available.
 To check the bootstrap without downloading Zephyr, run
 `PYENV_VERSION=zephyr python3 -B zephyr-test/test_setup.py` from the project root.
 

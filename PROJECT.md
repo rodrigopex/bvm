@@ -1,18 +1,18 @@
 # BVM and Lizp — Project architecture
 
-**Status:** the [Python host macro prototype](lizp-macro-experiment/README.md) and [ISA v0 host milestone](spec/isa-v0.md) are implemented. [Phase 2](PLAN.md#phase-2--independent-verifier-and-resource-contract) starts with the package and resource contract; no verifier, Lizp bytecode compiler, or Zephyr port is implemented yet. The Phase 1 contract freezes the host encoding and execution subset; later API signatures and policies below are still proposals.
+**Status:** [Part 1](PLAN.md#part-1-zephyr-execution-evidence--2026-12-14) is complete. The [scalar Lizp frontend](frontends/lizp/README.md) emits [package v1](spec/package-v1.md), and the independent C verifier and VM run a statically embedded scalar setup behavior on the host and [Zephyr on `qemu_cortex_m3`](tests/zephyr/setup/README.md). [Part 2](PLAN.md#part-2--typed-zbus-policy-then-verified-replacement) begins with a direct typed event, then adds Zbus. No hardware or external loading support is claimed.
 
 The pinned [Zephyr test workspace](README.md#set-up-the-zephyr-test-workspace)
-is not required for host-only development and tests. A Zephyr sample build
-checks the workspace and toolchain, not the BVM runtime on Zephyr. BVM execution
-remains limited to trusted host fixtures until independent target verification
-is available.
+is not required for host-only development and tests. The Hello World build
+checks trusted-embedded execution through the generated behavior API; the
+separate BVM Ztest app covers package admission and faults. The raw [ISA v0 host path](spec/isa-v0.md)
+remains restricted to trusted host fixtures.
 
 ## 1. Purpose and scope
 
 BVM (Behavior Virtual Machine) is a small embeddable execution engine for dynamically programmable embedded software behavior with statically bounded resources. Lizp is a Lisp-inspired host-compiled language for runtime configuration and independently deployable BVM behaviors. The goals are to (1) configure native components at runtime without rebuilding firmware, (2) change limited application behavior, including reactive policies, state machines and sequential coordination, and (3) enable verified bytecode-only OTA replacement without replacing firmware or rebooting where the activation contract permits it. Runtime replacement is a first-class architectural requirement; the [optional static configuration backend](#11-optional-lizp-static-configuration-backend) is deferred. Native C components do the work; Lizp expresses what to do and when. Lizp complements, rather than replaces, Devicetree and Kconfig.
 
-**Zephyr is the only supported firmware target.** No other RTOS ports or generic OS portability layer are planned. The BVM core and independent verifier remain buildable and testable as C on the host without Zephyr headers; this makes VM and verifier tests independent of firmware builds, not the firmware portable. Phase 2 still starts with the package and resource contract, with Zephyr as the concrete deployment target.
+**Zephyr is the only planned firmware target.** No other RTOS ports or generic OS portability layer are planned. The BVM core and independent verifier remain buildable and testable as C on the host without Zephyr headers; this makes VM and verifier tests independent of firmware builds, not the firmware portable. Initial firmware execution evidence covers the named Cortex-M3 emulator configuration only.
 
 Principles: **Static firmware. Dynamic behavior.** **Dynamic by design. Deterministic by construction.** **Compile the components. Program the application.** Determinism means bounded resources and specified semantics; it does not imply arbitrary native code has deterministic timing. No heap in target VM infrastructure. Minimize complexity and footprint; do not implement a general-purpose Common Lisp runtime, generic C FFI or new scheduler.
 
@@ -56,16 +56,25 @@ Functions initially inline, evaluate arguments exactly once, preserve lexical sc
 
 ### 3.2 Instances, entry points, contexts
 
-One statically provisioned `struct bvm` per Lizp `behavior`; immutable code/metadata may be shared, per-instance operand stack and persistent state private. Allocate exact known capacities for static programs or explicit reserved capacities for replacement. Stack capacity is maximum across entries (not sum) when invocations serialized. Entry descriptors identify offset, signature, input schema, limits and context compatibility. No implicit execution at boot; C decides when to invoke.
+One statically provisioned instance per Lizp `behavior`; immutable code/metadata may be shared, per-instance operand stack and persistent state private. Allocate exact known capacities for static programs or explicit reserved capacities for replacement. Stack capacity is maximum across entries (not sum) when invocations serialized. Entry descriptors identify offset, signature, input schema, limits and context compatibility. No implicit execution at boot; C decides when to invoke.
 
-Proposed post-Phase-1 generic call (the host milestone uses `bvm_execute(vm)` with one entry at byte zero):
+For a firmware-embedded Lizp behavior, `lizpc` generates a `struct bvm_behavior`
+instance. The application runs its default entry with:
 
 ```c
-int bvm_execute(struct bvm *vm, const struct bvm_context *ctx);
-/* NULL context selects default entry, if present. */
+bvm_exec_inst(&bvm_behavior_setup, BVM_CALL_THREAD);
 ```
 
-Context may contain entry ID, argument cells/count, borrowed structured input pointer/size/descriptor, execution profile and bounded output destination. Prefer generated typed C wrappers or a macro constructing a cell array; avoid C varargs ABI. Exact signatures/return and output convention TBD. Persistent `defvar` initialized once according to defined lifecycle, not on each invocation. Locals are invocation-scoped; compile static offsets, reset/initialize as required. Define failure effects (partial persistent updates and native side effects; no implicit rollback).
+Target-verified builds verify and initialize the instance on first use.
+Trusted embedded builds use build-checked, statically initialized instances.
+The context identifies
+the caller's execution class. Raw execution (`bvm_exec_raw`) is for trusted
+tests; prepared-entry execution (`bvm_exec_entry`) is internal to BVM and
+used directly by conformance tests. A future event API may also carry an
+entry selector and inputs; that is not part of the sample API. Persistent
+`defvar` is initialized once, not on each invocation. Locals are
+invocation-scoped. There is no implicit rollback of persistent updates or
+native side effects.
 
 Single active invocation per instance. Explicit caller serialization or nonblocking atomic busy guard with defined error (e.g. `-EBUSY`); portable synchronization mechanism belongs at an appropriate boundary. No same-instance recursion/reentrancy, including callbacks triggered by publication. Different instances can run concurrently with no shared mutable VM globals. Define error handling and overflow/loss policy for adapters, never silently ignore.
 
@@ -78,6 +87,13 @@ typedef int (*bvm_native_fn_t)(struct bvm *vm);
 ```
 
 Wrapper consumes typed arguments from stack and pushes typed results; nonnegative return is **number of logical results**, not cells. Negative return is VM execution fault; application errno/status is a regular pushed result. Static signatures define widths, stack effect, return count and context restrictions. Dispatcher/checking helpers verify effects and capacities. Use checked pop/push helpers; do not expose arbitrary pointers as scalar values. Context input references are borrowed and cannot escape invocation. Decide failure cleanup and return-value semantics explicitly. C wrappers may use actual typed locals or `memcpy` with validated sizes/offsets; do not cast arbitrary byte arrays to typed structures. No universal call-by-address FFI.
+
+Trusted C can also call a wrapper directly with `bvm_push_i32`,
+`bvm_call_native`, and `bvm_pop_i32`. This uses the caller-owned operand stack
+and the same bounded wrapper frame as `NATIVE`, without reading bytecode or
+consulting package grants. This is a separate C API, not an alternative
+admission path for packages. The [Zephyr calculator](samples/zephyr/calculator/README.md)
+instead calls its wrappers through a build-checked, firmware-linked behavior.
 
 ### 3.4 Memory, verification and time
 
@@ -131,7 +147,7 @@ Three extensibility tiers: built-in Python AST transformations; source template 
 
 ## 5. Native interoperability
 
-Explicit native interface manifest describes modules, functions/IDs, argument/result types, message schema/field IDs, event sources, context safety/effects, version/fingerprint. Host compiler consumes logical schema; target uses static registries with function pointers and C layouts. Stable IDs and compatibility checks necessary for runtime updates; no host-derived target raw offsets or addresses. Format JSON/S-expression or other simple schema TBD. Native functions can be scalar ordinary C without Protobuf. Structured application communication benefits from nanopb but does not require it.
+Trusted Lizp declarations describe the scalar interface, native functions and stable IDs, argument/result types, and context effects. The host compiler generates C descriptors and the target uses static registries with function pointers and C layouts. Stable IDs and compatibility checks are necessary for runtime updates; no host-derived target raw offsets or addresses. Phase 5 will specify event and message descriptors separately. Native functions can be ordinary scalar C functions without Protobuf.
 
 Reuse/generalize `lua_zephyr` descriptor idea: C field name, type, offset, size, nested descriptors, total message size. Prior inspected files `include/luaz_msg_descr.h`, `include/luaz_msg_descr_pb.h` use `offsetof`, `sizeof` and nanopb `*_FIELDLIST` macros. Promote neutral descriptor headers (names TBD), add stable field IDs/proto tags, presence/cardinality checks and sufficient size widths. Existing Lua macro ignores some nanopb attributes/tag; reject unsupported dynamic/callback/oneof/repeated layouts until explicitly supported. No Lua table conversion or allocation in BVM. Use typed access with bounds, type and identity validation; read only requested fields. Nested/bounded arrays/strings staged. Native messages use actual generated structs in memory, no wire serialization needed for local calls. Borrowed event input valid only synchronously; deferred path copies into preallocated storage. Native request/response workspace explicitly bounded; reuse maximum workspace if serialized. ELF/DWARF discovery optional future tooling, not required; cannot infer ownership/context contracts from debug info.
 
@@ -153,7 +169,7 @@ Zbus port provides namespaced native operations, typed channels and observers ex
        (setf cooling nil)))))
 ```
 
-Illustrative only: publication failure must be handled before committing state transitions. `on` compiled as typed entry, event metadata and generated C wrapper invoking `bvm_execute`; no new opcode. Explicit application binds generated handler to `ZBUS_LISTENER_DEFINE`/native listener. Potential integration macros `BVM_ZBUS_LISTENER_DEFINE`, `BVM_WORK_DEFINE`, `BVM_THREAD_DEFINE` (signatures TBD); no implicit resource ownership. Same source can use compatible modes:
+Illustrative only: publication failure must be handled before committing state transitions. `on` compiled as typed entry, event metadata and generated C wrapper invoking that entry; no new opcode. Explicit application binds generated handler to `ZBUS_LISTENER_DEFINE`/native listener. Potential integration macros `BVM_ZBUS_LISTENER_DEFINE`, `BVM_WORK_DEFINE`, `BVM_THREAD_DEFINE` (signatures TBD); no implicit resource ownership. Same source can use compatible modes:
 
 | Mode | Contract |
 |---|---|
