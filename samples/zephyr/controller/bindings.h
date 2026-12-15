@@ -7,5 +7,6 @@
 int scalar_i32_ge(struct bvm_native_stack *frame, void *user);
 int scalar_i32_gt(struct bvm_native_stack *frame, void *user);
 int scalar_u32_ne(struct bvm_native_stack *frame, void *user);
+int scalar_u32_sub(struct bvm_native_stack *frame, void *user);
 
 #endif

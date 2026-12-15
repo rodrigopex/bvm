@@ -2,7 +2,7 @@
 
 This is a footprint benchmark for moving application policy from C into
 Lizp. All three builds use the same simulated device,
-13-tick input sequence, and output tracing. The C baseline does not link
+26-tick input sequence, and output tracing. The C baseline does not link
 BVM. Both Lizp builds link one BVM runtime and three behavior instances.
 The default BVM build verifies packages on target. The opt-in trusted
 embedded build checks emitted package bytes on the host and links only the
@@ -12,7 +12,7 @@ admit a separately supplied `.bvmp`.
 | Policy | What it does |
 |---|---|
 | [`fault`](fault.lizp) | Latches a failed sensor until it is healthy and an acknowledgement arrives. |
-| [`climate`](climate.lizp) | Controls a fan with hysteresis. Named entries switch its shared state between normal and low-power modes. A latched fault forces the simulated output off. |
+| [`climate`](climate.lizp) | Controls a fan with hysteresis and a restart lockout. Named entries switch its shared state between normal and low-power modes. A latched fault forces the simulated output off. |
 | [`report`](report.lizp) | Emits the current status on a change or a simulated heartbeat. |
 
 C owns the input sequence and invokes fault, climate, then reporting on
@@ -20,53 +20,54 @@ each tick. It sends the named climate entries when the mode changes.
 Reports encode fan, fault, and low power as bits `1`, `2`, and `4`.
 This is a simulation, not a safety policy for a physical device.
 
+After any on-to-off transition, the fan cannot restart on the next two
+ticks. The countdown advances even while a fault is latched; changing mode
+or acknowledging a fault does not clear it. After the countdown reaches
+zero, the fan can restart on the next tick if there is no latched fault
+and the temperature meets the active turn-on threshold. The
+[golden trace](../../../tests/zephyr/controller/compare.py) checks exact
+threshold boundaries, a mode change during lockout in each direction,
+and fault acknowledgements both before and after the lockout expires.
+
 ## Reproduce on `qemu_cortex_m3`
 
-From the [pinned Zephyr workspace](../../../README.md#set-up-the-zephyr-test-workspace)
-`ws/` directory, build all three variants:
+After [setting up the pinned Zephyr workspace](../../../README.md#set-up-the-zephyr-test-workspace),
+run this from the repository root:
 
 ```sh
-PYENV_VERSION=zephyr west build -b qemu_cortex_m3 \
-  -d ../build/zephyr-controller-c ../samples/zephyr/controller \
-  -- -DCONTROLLER_BVM=OFF
-PYENV_VERSION=zephyr west build -b qemu_cortex_m3 \
-  -d ../build/zephyr-controller-verified ../samples/zephyr/controller \
-  -- -DCONTROLLER_BVM=ON
-PYENV_VERSION=zephyr west build -b qemu_cortex_m3 \
-  -d ../build/zephyr-controller-trusted ../samples/zephyr/controller \
-  -- -DCONTROLLER_BVM=ON -DEXTRA_CONF_FILE=trusted.conf
-
-for variant in c verified trusted; do
-  PYENV_VERSION=zephyr west build -d "../build/zephyr-controller-$variant" -t rom_report
-  PYENV_VERSION=zephyr west build -d "../build/zephyr-controller-$variant" -t ram_report
-done
-
-python3 -B ../tests/zephyr/controller/compare.py \
-  ../build/zephyr-controller-c ../build/zephyr-controller-verified \
-  --trusted-build ../build/zephyr-controller-trusted
+PYENV_VERSION=zephyr sh tests/zephyr/controller/benchmark.sh
 ```
+
+The runner prints and saves `summary.txt` in a fresh
+`build/controller-benchmark.*` directory each time. It keeps the three
+ELFs, build logs, and ROM/RAM reports alongside the summary so you can
+compare runs without overwriting the previous measurements. The runner
+uses the active Zephyr toolchain; to reproduce the numbers below, select
+Zephyr SDK 1.0.1 if you have multiple toolchains installed.
 
 The comparison boots each image and checks every tick of the first and
 steady-state passes against a golden trace. It compares the two sets of host
-`.bvmp` artifacts byte for byte and checks that the trusted ELF has no
-package verifier, SHA, or raw execution symbols. It also prints the policy
-worker's observed stack use. The scenario returns the policy state to its
-initial values before the second pass. Each pass starts with a newly filled
-worker stack; logging and watermark inspection run on the main thread
-after the worker has returned.
+`.bvmp` artifacts byte for byte and checks that only the BVM ELFs link the
+executor and only the target-verified ELF links the verifier and SHA-256.
+It also prints the policy worker's observed stack use. The scenario returns
+the policy state to its initial values before the second pass. Each pass
+starts with a newly filled worker stack; logging and watermark inspection
+run on the main thread after the worker has returned.
 
 ## Measured footprint
 
-Zephyr v4.5.0, Zephyr SDK 1.0.1, `qemu_cortex_m3`:
+Zephyr v4.5.0, Zephyr SDK 1.0.1, `qemu_cortex_m3`, stock size optimization
+without LTO:
 
-| Measurement | C baseline | Target verified | Trusted embedded |
+| Measurement | C baseline | Trusted embedded | Target verified |
 |---|---:|---:|---:|
-| Whole firmware flash | 12,724 B | 19,720 B | 14,340 B |
-| Whole firmware static RAM | 6,512 B | 7,600 B | 6,576 B |
-| Policy worker stack used, first pass | 176 B | 572 B | 240 B |
-| Policy worker stack used, steady pass | 176 B | 344 B | 240 B |
+| Whole firmware flash | 12,868 B | 14,644 B (+1,776 B) | 20,096 B (+7,228 B) |
+| Whole firmware static RAM | 6,624 B | 6,688 B (+64 B) | 8,184 B (+1,560 B) |
+| Policy worker stack used, first pass | 176 B | 240 B | 572 B |
+| Policy worker stack used, steady pass | 176 B | 240 B | 344 B |
 
-Whole-image sizes are from the linker memory-region summary. All builds
+Whole-image sizes are from the linker memory-region summary; deltas are
+relative to C. All builds
 reserve the same 2,048 B worker stack, already included in static RAM.
 The measured stack use is a watermark for this scenario, not a worst-case
 stack guarantee or a hardware timing measurement.
@@ -78,16 +79,16 @@ only invoked on first use.
 | Behavior | Target verified RAM | Of which verifier scratch | Trusted embedded RAM |
 |---|---:|---:|---:|
 | Fault | 250 B | 170 B | 16 B |
-| Climate | 472 B | 372 B | 28 B |
+| Climate | 952 B | 836 B | 36 B |
 | Report | 372 B | 280 B | 24 B |
-| **Total** | **1,094 B** | **822 B** | **68 B** |
+| **Total** | **1,574 B** | **1,286 B** | **76 B** |
 
 The generated objects total slightly more than the whole-image RAM
 increase because the BVM policies replace the C policy globals and the
 linker lays out the images differently. `west rom_report` attributes
-5,177 B of flash to the target-verified BVM core and 1,712 B to its three
+5,177 B of flash to the target-verified BVM core and 1,934 B to its three
 generated behaviors, including their native adapters. Trusted embedded
-uses 676 B and 867 B, respectively.
+uses 676 B and 1,021 B, respectively.
 
 Trusted embedded keeps the same Lizp declarations and analyzes the
 serialized package on the host against the build's grants and provisioning.

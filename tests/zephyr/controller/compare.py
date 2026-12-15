@@ -12,18 +12,31 @@ import time
 
 # (fan on, fault latched, report status or -1 if no report)
 EXPECTED = [
-    (0, 0, 0),   # Startup heartbeat
-    (1, 0, 1),   # Normal turn-on threshold crossed
-    (1, 0, -1),  # Hysteresis keeps the fan on
-    (1, 0, 5),   # Low-power mode selected
-    (0, 0, 4),   # Low-power turn-off threshold crossed
-    (1, 0, 5),   # Low-power turn-on threshold crossed
-    (0, 1, 6),   # Sensor failure overrides climate control
-    (0, 1, -1),  # Acknowledgement while failed does not clear the latch
-    (0, 1, -1),  # Sensor recovers, but the fault is still latched
-    (1, 0, 5),   # Acknowledgement clears the fault
-    (1, 0, 5),   # Heartbeat reports even though state did not change
-    (0, 0, 0),   # Normal mode resumes with the fan off
+    (0, 0, 0),   # Startup heartbeat.
+    (0, 0, -1),  # Below the normal turn-on threshold.
+    (1, 0, 1),   # At the normal turn-on threshold.
+    (1, 0, -1),  # Hysteresis keeps the fan on.
+    (0, 0, 0),   # At the normal turn-off threshold.
+    (0, 0, 4),   # First blocked tick; entering low power does not reset the delay.
+    (0, 0, -1),  # Second blocked tick, even at the low-power turn-on threshold.
+    (0, 0, -1),  # Delay expired, but temperature is below the new threshold.
+    (1, 0, 5),   # At the low-power turn-on threshold.
+    (1, 0, -1),  # Low-power hysteresis keeps the fan on.
+    (0, 1, 6),   # Sensor failure overrides the fan.
+    (0, 1, -1),  # Acknowledgement while failed does not clear the latch.
+    (0, 1, -1),  # Sensor recovery without acknowledgement does not clear it either.
+    (1, 0, 5),   # Acknowledge after the lockout already elapsed during the fault.
+    (0, 1, 6),   # A second fault forces the fan off and starts a fresh lockout.
+    (0, 0, 4),   # Early acknowledgement clears fault but not the restart delay.
+    (0, 0, -1),  # Still blocked for the second tick.
+    (1, 0, 5),   # Restart on the first eligible tick.
+    (1, 0, 5),   # Heartbeat reports unchanged status.
+    (0, 0, 4),   # At the low-power turn-off threshold.
+    (0, 0, 0),   # Returning to normal also preserves the restart delay.
+    (0, 0, -1),  # Second blocked tick at the normal turn-on threshold.
+    (1, 0, 1),   # Restart on expiry, at the same temperature.
+    (0, 0, 0),   # Shut off again.
+    (0, 0, -1),  # Let the delay expire before replaying the scenario.
     (0, 0, -1),
 ]
 STACK = re.compile(r"STACK (first|steady) (\d+)/(\d+)")
@@ -110,6 +123,9 @@ def main() -> None:
         symbols = subprocess.check_output([
             build_tool(build, "CMAKE_NM"), "--defined-only", str(build / "zephyr/zephyr.elf"),
         ], text=True)
+        has_vm = re.search(r"\bbvm_exec_inst\b", symbols) is not None
+        if has_vm != (name != "C"):
+            raise ValueError(f"{name}: unexpected presence or absence of the BVM executor")
         if name == "target verified":
             for symbol in ("bvm_package_verify", "bvm_sha256_init"):
                 if not re.search(rf"\b{symbol}\b", symbols):

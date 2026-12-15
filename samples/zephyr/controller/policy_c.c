@@ -6,6 +6,7 @@
 static bool low_power;
 static bool fault_latched;
 static bool fan;
+static uint32_t restart_delay;
 static uint32_t last_report;
 
 bool policy_set_low_power(bool enabled)
@@ -23,13 +24,18 @@ bool policy_tick(void)
     }
     device_set_fault(NULL, fault_latched);
 
-    if (device_fault(NULL)) {
-        fan = false;
-    } else {
-        const int32_t temperature = device_temperature(NULL);
-        fan = fan ? temperature > (low_power ? 30 : 26)
-                  : temperature >= (low_power ? 35 : 30);
+    bool next_fan = false;
+    if (!device_fault(NULL)) {
+        next_fan = fan ? device_temperature(NULL) > (low_power ? 30 : 26)
+                       : restart_delay == 0u &&
+                             device_temperature(NULL) >= (low_power ? 35 : 30);
     }
+    if (fan && !next_fan) {
+        restart_delay = 2u;
+    } else if (restart_delay != 0u) {
+        --restart_delay;
+    }
+    fan = next_fan;
     device_set_fan(NULL, fan);
 
     const uint32_t status = device_status(NULL);

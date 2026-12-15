@@ -7,19 +7,27 @@
 (native device.set-fan (bool) void device_set_fan :id 6 :effects inline-safe :binding adapter)
 (native lizp.scalar.i32.ge (i32 i32) bool scalar_i32_ge :id 7 :effects inline-safe :binding frame)
 (native lizp.scalar.i32.gt (i32 i32) bool scalar_i32_gt :id 8 :effects inline-safe :binding frame)
+(native lizp.scalar.u32.ne (u32 u32) bool scalar_u32_ne :id 12 :effects inline-safe :binding frame)
+(native lizp.scalar.u32.sub (u32 u32) u32 scalar_u32_sub :id 13 :effects inline-safe :binding frame)
 
 (import device)
 (behavior climate
   (defvar reduced-power nil :type bool)
   (defvar fan nil :type bool)
+  (defvar restart-delay 0 :type u32)
   (defentry-default ()
-    (setf fan
-      (if (device.fault) nil
-        (let ((temperature (device.temperature)))
-          (if fan
-              (> temperature (if reduced-power 30 26))
-              (>= temperature (if reduced-power 35 30))))))
-    (device.set-fan fan))
+    (let ((locked (/= restart-delay 0)))
+      (let ((next-fan
+              (if (device.fault) nil
+                (if fan
+                    (> (device.temperature) (if reduced-power 30 26))
+                    (and (not locked)
+                         (>= (device.temperature) (if reduced-power 35 30)))))))
+        (setf restart-delay
+          (if (and fan (not next-fan)) 2
+            (if locked (- restart-delay 1) 0)))
+        (setf fan next-fan)
+        (device.set-fan fan))))
   (defentry low-power () :returns void
     (setf reduced-power t))
   (defentry normal-power () :returns void

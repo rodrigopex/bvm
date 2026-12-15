@@ -34,3 +34,13 @@ int scalar_u32_ne(struct bvm_native_stack *frame, void *user)
     }
     return bvm_native_push(frame, left != right) ? 1 : -1;
 }
+
+int scalar_u32_sub(struct bvm_native_stack *frame, void *user)
+{
+    (void)user;
+    uint32_t left, right;
+    if (!pop_pair(frame, &left, &right) || left < right) {
+        return -1;
+    }
+    return bvm_native_push(frame, left - right) ? 1 : -1;
+}
