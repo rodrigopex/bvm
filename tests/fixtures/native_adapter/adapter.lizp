@@ -1,0 +1,17 @@
+(interface 4200)
+(entry-abi :default 0 () i32 thread 32)
+(entry-abi false-case 1 () i32 thread 32)
+(native sample.probe (bool i32 u32) bool sample_probe :id 101 :effects inline-safe :binding adapter)
+(native sample.combine (i32 bool) i32 sample_combine :id 102 :effects nonblocking :binding adapter)
+(native sample.record (u32 i32 bool) void sample_record :id 103 :effects nonblocking :binding adapter)
+
+(import sample)
+(behavior adapter-case
+  (defentry-default () :returns i32
+    (let ((answer (sample.combine 7 (sample.probe t -2147483648 4294967295))))
+      (sample.record 4294967295 -2147483648 t)
+      answer))
+  (defentry false-case () :returns i32
+    (let ((answer (sample.combine -9 (sample.probe nil 2147483647 0))))
+      (sample.record 0 2147483647 nil)
+      answer)))

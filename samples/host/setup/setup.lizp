@@ -1,0 +1,8 @@
+(interface 1)
+(entry-abi :default 0 () void thread)
+(native sampling.set-period (u32) void setup_set_period
+  :id 1 :effects nonblocking :binding adapter)
+
+(import sampling)
+(behavior setup
+  (sampling.set-period 1000))

@@ -1,0 +1,19 @@
+(interface 4100)
+(entry-abi :default 0 () i32 thread 64)
+(entry-abi low-power 1 () i32 thread 4)
+(entry-abi normal 2 () i32 thread 4)
+(native sampling.set-period (u32) i32 sampling_set_period :id 11 :effects nonblocking :binding adapter)
+(native sampling.set-threshold (i32) i32 sampling_set_threshold :id 12 :effects nonblocking :binding adapter)
+(native sampling.start () i32 sampling_start :id 13 :effects nonblocking :binding adapter)
+(native lizp.scalar.i32.eq (i32 i32) bool sampling_i32_eq_frame :id 21 :effects inline-safe :binding frame)
+
+(import sampling)
+(behavior setup
+  (defentry-default () :returns i32
+    (let ((period-status (sampling.set-period 1000)))
+      (if (= period-status 0)
+          (let ((threshold-status (sampling.set-threshold 35)))
+            (if (= threshold-status 0) (sampling.start) threshold-status))
+          period-status)))
+  (defentry low-power () :returns i32 (sampling.set-period 10000))
+  (defentry normal () :returns i32 (sampling.set-period 1000)))

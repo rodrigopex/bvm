@@ -49,7 +49,7 @@ types of values on the stack.
 
 ## Execution and native ABI
 
-`bvm_execute(vm)` executes synchronously. A writable, initially zeroed
+`bvm_exec_raw(vm)` executes synchronously in trusted tests. A writable, initially zeroed
 `struct bvm` holds the configuration and invocation status. The caller
 provides appropriately sized typed buffers: stack and data are writable and
 disjoint from one another, the instance and read-only configuration. Code and

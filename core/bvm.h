@@ -16,7 +16,14 @@ enum bvm_status {
     BVM_ERR_DATA,
     BVM_ERR_NATIVE,
     BVM_ERR_NATIVE_EFFECT,
-    BVM_ERR_NO_HALT
+    BVM_ERR_NO_HALT,
+    /* Package invocation only. */
+    BVM_ERR_NO_ENTRY,
+    BVM_ERR_CONTEXT,
+    BVM_ERR_NATIVE_FAULT,
+    BVM_ERR_FUEL,
+    /* First-use verification of a statically embedded instance failed. */
+    BVM_ERR_ADMISSION
 };
 
 struct bvm_native_stack;
@@ -38,13 +45,27 @@ struct bvm {
     size_t data_capacity;
     const struct bvm_native *natives;
     size_t native_count;
-    /* VM-owned fields; initialize to zero. Read results only after BVM_OK. */
+    /* VM-owned fields; initialize to zero. result_count is the live stack
+     * depth between direct calls, or the number of results of bvm_exec_raw. */
     size_t result_count;
     bool busy;
 };
 
-/* Trusted fixtures only. Calls and result reads require caller serialization. */
-enum bvm_status bvm_execute(struct bvm *vm);
+/* Direct calls from trusted C; only .stack and .stack_capacity are needed.
+ * Cells are untagged: the caller supplies and interprets i32 values.
+ * On failure a push or pop leaves the stack and output unchanged.
+ * All operations on an instance require caller serialization; reentrant
+ * operations from a native on the same instance return BVM_ERR_BUSY. */
+enum bvm_status bvm_push_i32(struct bvm *vm, int32_t value);
+enum bvm_status bvm_pop_i32(struct bvm *vm, int32_t *value);
+
+/* Calls the wrapper with a NULL user pointer. The top args cells become its
+ * bounded frame. On success they are replaced by results cells. A preflight
+ * error leaves the stack unchanged; a wrapper fault or effect mismatch drops
+ * the args and any partial results, keeping lower cells. C side effects are
+ * not rolled back. This API does not use package bindings or grants. */
+enum bvm_status bvm_call_native(struct bvm *vm, bvm_native_fn_t call,
+                                uint16_t args, uint16_t results);
 
 /* Use the frame supplied to the active wrapper. Pop all arguments before
  * pushing results. Failures are sticky. */

@@ -1,0 +1,754 @@
+"""Resolve and lower the expanded scalar language to typed stack IR."""
+from collections import ChainMap
+from dataclasses import dataclass
+from enum import Enum, auto
+from typing import Mapping
+
+from .ir import (
+    Behavior, Cell, Effects, Entry, Instruction, Lowered, Native, Op, Profile,
+    Scalar, Slot,
+)
+from .macros import Expander, head, sym
+from .reader import Diagnostic, Fresh, FreshIdentity, Limits, ListNode, Literal, Span, Symbol, read
+from .resolve import (
+    ARITHMETIC, COMPARISONS, CORE, DEFERRED_TYPES, INTEGER_TYPES, LIMITS,
+    RESERVED_NAMES, TYPE_NAMES, Catalog, ConstantExport, EntryBinding, FileScope,
+    FixtureExports, FixtureInterface, builtin, valid_id,
+)
+
+
+_SCALARS = frozenset(Scalar)
+_RESULTS = _SCALARS | {None}
+_DEPTH = 128
+_INLINE_DEPTH = 32
+_WORK = 100_000
+
+
+class _Annotation(Enum):
+    INFER = auto()
+
+
+_INFER = _Annotation.INFER
+
+
+class _Type:
+    """Equality constraints for this four-result language, not numeric promotion."""
+
+    def __init__(self, choices=_RESULTS, *, representable=None, parameter=False):
+        self.parent = self
+        self.rank = 0
+        self.choices = choices
+        self.representable = representable
+        self.parameter = parameter
+
+    def root(self):
+        node = self
+        while node.parent is not node:
+            node.parent = node.parent.parent
+            node = node.parent
+        return node
+
+    @staticmethod
+    def _describe(choices):
+        return "/".join(sorted(t.value if t else "type.void" for t in choices))
+
+    def require(self, allowed, span):
+        root = self.root()
+        choices = root.choices & allowed
+        if not choices:
+            raise Diagnostic(f"type mismatch: expected {self._describe(allowed)}, "
+                             f"got {self._describe(root.choices)}", span)
+        root.choices = choices
+
+    def equal(self, other, span):
+        a, b = self.root(), other.root()
+        if a is b:
+            return
+        self.require(b.choices, span)
+        choices = a.choices
+        if a.rank < b.rank:
+            a, b = b, a
+        b.parent = a
+        a.choices = choices
+        if a.representable is None:
+            a.representable = b.representable
+        elif b.representable is not None:
+            a.representable &= b.representable
+        a.parameter |= b.parameter
+        if a.rank == b.rank:
+            a.rank += 1
+
+    def default(self):
+        root = self.root()
+        if root.representable is not None and not root.parameter and Scalar.I32 in root.choices:
+            root.choices = frozenset((Scalar.I32,))
+
+    def concrete(self, span):
+        self.default()
+        root = self.root()
+        choices = root.choices
+        if len(choices) > 1 and root.parameter and root.representable is not None:
+            # A parameter has no literal default. A literal that fits only one
+            # signedness is evidence about it, regardless of operand order.
+            choices &= root.representable
+            if not choices:
+                raise Diagnostic("no parameter type can represent all linked integer literals", span)
+        if len(choices) != 1:
+            raise Diagnostic("ambiguous type; add a parameter or :returns annotation", span)
+        root.choices = choices
+        return next(iter(choices))
+
+
+def _fixed(typ):
+    return _Type(frozenset((typ,)))
+
+
+@dataclass(eq=False)
+class _Binding:
+    name: str | FreshIdentity
+    type: _Type
+    span: Span
+
+
+@dataclass
+class _Expr:
+    op: str
+    type: _Type
+    span: Span
+    args: tuple["_Expr", ...] = ()
+    data: object = None
+    known: int | None = None
+    pure: bool = False
+    concrete: Scalar | None = None
+
+
+@dataclass
+class _Routine:
+    params: tuple[_Binding, ...]
+    annotation: Scalar | None | _Annotation
+    forms: tuple
+    span: Span
+    body: _Expr | None = None
+    active: bool = False
+
+
+def _span(node, enclosing=None):
+    # The expander does not walk declaration metadata. A diagnostic there
+    # still has the enclosing expansion's provenance.
+    span = node.span
+    return span.in_expansion(enclosing.trace) if enclosing is not None else span
+
+
+def _local_name(node, enclosing=None) -> str | FreshIdentity:
+    if isinstance(node, Fresh):
+        return node.identity
+    if (isinstance(node, Symbol) and "." not in node.name and
+            not node.name.startswith(("&", ":")) and
+            node.name not in RESERVED_NAMES):
+        return node.name
+    raise Diagnostic("expected an unqualified non-reserved binding name", _span(node, enclosing))
+
+
+def _decl_name(node, enclosing=None) -> str:
+    name = _local_name(node, enclosing)
+    if isinstance(name, FreshIdentity):
+        raise Diagnostic("expected a source identifier for declaration", _span(node, enclosing))
+    return name
+
+
+def _type_name(node, enclosing):
+    span = _span(node, enclosing)
+    if isinstance(node, Symbol):
+        key = builtin(node.name)
+        if key in TYPE_NAMES:
+            return TYPE_NAMES[key]
+        if key and key.split(".")[0] in DEFERRED_TYPES:
+            raise Diagnostic(f"type {node.name} is unsupported in package v1", span)
+    raise Diagnostic("expected package v1 type: bool, i32, u32, or void result", span)
+
+
+def _routine(params, forms, span):
+    params_span = _span(params, span)
+    if not isinstance(params, ListNode):
+        raise Diagnostic("expected a parameter list", params_span)
+    if len(params.items) > 255:
+        raise Diagnostic("too many parameters (limit 255)", params_span)
+    bindings = {}
+    for row in params.items:
+        row_span = _span(row, params_span)
+        if isinstance(row, ListNode):
+            if len(row.items) != 2:
+                raise Diagnostic("expected (parameter type)", row_span)
+            node, annotation = row.items
+            typ = _type_name(annotation, row_span)
+            if typ is None:
+                raise Diagnostic("void is not a parameter type", _span(annotation, row_span))
+            inferred = _fixed(typ)
+        else:
+            node, inferred = row, _Type(_SCALARS, parameter=True)
+        name = _local_name(node, row_span)
+        name_span = _span(node, row_span)
+        if name in bindings:
+            raise Diagnostic("duplicate parameter", name_span)
+        bindings[name] = _Binding(name, inferred, name_span)
+    annotation = _INFER
+    if forms and sym(forms[0], ":returns"):
+        if len(forms) < 2:
+            raise Diagnostic("missing :returns type", _span(forms[0], span))
+        annotation, forms = _type_name(forms[1], span), forms[2:]
+    return _Routine(tuple(bindings.values()), annotation, forms, span)
+
+
+class _Compiler:
+    def __init__(self, scope, interface, warnings):
+        self.scope = scope
+        self.interface = interface
+        self.warnings = warnings
+        self.state: dict[str, _Binding] = {}
+        self.state_names: set[str] = set()
+        self.functions: dict[str, _Routine] = {}
+        self.slots: list[Slot] = []
+        self.state_indices: dict[_Binding, int] = {}
+        self.depth = 0
+        self.emitted = 0
+        self.lowering_work = 0
+
+    def behavior(self, form):
+        defaults, named, implicit, variables = None, {}, [], []
+        names = set()
+        for decl in form.items[2:]:
+            op = head(decl)
+            if op == "on":
+                raise Diagnostic("event entries and structured fields are unsupported in package v1",
+                                 decl.span)
+            if op in ("defvar", "defun", "defentry"):
+                if len(decl.items) < 3:
+                    raise Diagnostic(f"malformed {op} declaration", decl.span)
+                name = _decl_name(decl.items[1], decl.span)
+                if name in names:
+                    raise Diagnostic(f"duplicate behavior declaration: {name}",
+                                     _span(decl.items[1], decl.span))
+                names.add(name)
+                if op == "defvar":
+                    self.state_names.add(name)
+                    variables.append((name, decl))
+                else:
+                    table = self.functions if op == "defun" else named
+                    table[name] = _routine(decl.items[2], decl.items[3:], decl.span)
+            elif op == "defentry-default":
+                if defaults is not None:
+                    raise Diagnostic("duplicate default entry", decl.span)
+                if len(decl.items) < 2:
+                    raise Diagnostic("expected default entry parameter list", decl.span)
+                defaults = _routine(decl.items[1], decl.items[2:], decl.span)
+                if defaults.params:
+                    raise Diagnostic("default entry cannot take arguments", decl.span)
+            else:
+                implicit.append(decl)
+        if implicit:
+            if defaults is not None:
+                raise Diagnostic("cannot mix explicit and implicit default entries", implicit[0].span)
+            # The implicit routine encloses every expression in the behavior.
+            # A sibling's expansion frames are not part of that scope.
+            defaults = _Routine((), _INFER, tuple(implicit), form.span)
+        routines = {**named, **({None: defaults} if defaults is not None else {})}
+        if not routines:
+            raise Diagnostic("behavior has no entries", form.span)
+        bindings = {entry.name: entry for entry in self.interface.entries}
+        missing = routines.keys() - bindings.keys()
+        extra = bindings.keys() - routines.keys()
+        if missing or extra:
+            show = lambda names: ", ".join(sorted(n if n is not None else "<default>" for n in names))
+            raise Diagnostic(f"fixture entry bindings differ: missing [{show(missing)}], "
+                             f"extra [{show(extra)}]", form.span)
+        for name, decl in variables:
+            self._state_slot(name, decl)
+        # Validate private definitions even when they are never called.
+        for routine in self.functions.values():
+            self._check_routine(routine, routine.span)
+        entries, imports = [], {}
+        for binding in sorted(self.interface.entries, key=lambda e: e.id):
+            routine = routines[binding.name]
+            self._check_routine(routine, routine.span)
+            emitter = _Emitter(self, binding)
+            entries.append(emitter.entry(routine))
+            imports.update(emitter.imports)
+        return Behavior(self.interface.behavior, self.interface.id, tuple(entries),
+                        tuple(self.slots), tuple(imports[key] for key in sorted(imports)))
+
+    def _state_slot(self, name, decl):
+        args = decl.items
+        if len(args) not in (3, 5) or (len(args) == 5 and not sym(args[3], ":type")):
+            raise Diagnostic("expected (defvar name initializer [:type type])", decl.span)
+        allowed = _SCALARS
+        if len(args) == 5:
+            typ = _type_name(args[4], decl.span)
+            if typ is None:
+                raise Diagnostic("void is not a persistent cell type", _span(args[4], decl.span))
+            allowed = frozenset((typ,))
+        expr = self._expr(args[2], ChainMap(), initializer=True, enclosing=decl.span)
+        expr.type.require(allowed, expr.span)
+        self._finish(expr)
+        if not expr.pure or expr.known is None:
+            raise Diagnostic("persistent initializer must be a constant scalar expression", expr.span)
+        binding = _Binding(name, _fixed(expr.concrete), _span(args[1], decl.span))
+        self.state[name] = binding
+        self.state_indices[binding] = self.slot(Cell(expr.concrete, expr.known), name, decl.span)
+
+    def slot(self, cell, name, span):
+        if len(self.slots) >= 65535:
+            raise Diagnostic("package v1 slot count exceeded", span)
+        self.slots.append(Slot(cell, name, span))
+        return len(self.slots) - 1
+
+    def _check_routine(self, routine, span):
+        if routine.body is not None:
+            return
+        if routine.active:
+            raise Diagnostic("recursive defun calls are not supported", span)
+        routine.active = True
+        env = ChainMap({b.name: b for b in routine.params}, self.state)
+        expr = self._seq(routine.forms, env, routine.span, routine.annotation is None, False)
+        if routine.annotation is not _INFER:
+            expr.type.require(frozenset((routine.annotation,)), expr.span)
+        # Resolve parameters before defaulting any literals that depend on them.
+        for param in routine.params:
+            param.type.concrete(param.span)
+        self._finish(expr)
+        routine.body = expr
+        routine.active = False
+
+    def _seq(self, forms, env, span, discard, initializer):
+        children = tuple(self._expr(form, env, discard or i + 1 < len(forms), initializer, span)
+                         for i, form in enumerate(forms))
+        typ = children[-1].type if children and not discard else _fixed(None)
+        return _Expr("seq", typ, span, children)
+
+    def _expr(self, node, env, discard=False, initializer=False, enclosing=None):
+        span = _span(node, enclosing)
+        self.depth += 1
+        if self.depth > _DEPTH:
+            raise Diagnostic("scalar expression/declaration depth limit exceeded", span)
+        try:
+            expr = self._expression(node, env, discard, initializer, span)
+        finally:
+            self.depth -= 1
+        if discard and expr.op not in ("seq", "let", "if"):
+            return _Expr("discard", _fixed(None), expr.span, (expr,))
+        return expr
+
+    def _expression(self, node, env, discard, initializer, span):
+        if isinstance(node, Literal):
+            typ = (_fixed(Scalar.BOOL) if type(node.value) is bool else
+                   _Type(INTEGER_TYPES,
+                         representable=frozenset(t for t in INTEGER_TYPES if t.fits(node.value))))
+            return _Expr("constant", typ, span, data=int(node.value))
+        if isinstance(node, (Symbol, Fresh)):
+            name = node.name if isinstance(node, Symbol) else node.identity
+            if isinstance(name, str) and name.startswith("&"):
+                raise Diagnostic("runtime references/handles are unsupported in package v1", span)
+            if initializer and name in self.state_names and name not in env:
+                raise Diagnostic("state reads are not allowed in a persistent initializer", span)
+            if name in env:
+                return _Expr("load", env[name].type, span, data=env[name])
+            if isinstance(name, FreshIdentity):
+                raise Diagnostic("unbound fresh identifier", span)
+            key = builtin(name)
+            if key in LIMITS:
+                cell = LIMITS[key].cell
+            elif key is not None:
+                raise Diagnostic(f"not a supported scalar value: {name}", span)
+            else:
+                export = self.scope.resolve(name, span)
+                if not isinstance(export, ConstantExport):
+                    raise Diagnostic(f"native export is not a scalar value: {export.name}", span)
+                cell = export.cell
+            return _Expr("constant", _fixed(cell.type), span, data=cell.value)
+        op, args = head(node), node.items[1:]
+
+        def arity(count):
+            if len(args) != count:
+                raise Diagnostic(f"{op} expects {count} operand(s)", span)
+
+        def child(arg, effect=False):
+            return self._expr(arg, env, effect, initializer, span)
+
+        if op is None:
+            raise Diagnostic("expected scalar expression or named call", span)
+        if op == "progn":
+            return self._seq(args, env, span, discard, initializer)
+        if op == "let":
+            if not args or not isinstance(args[0], ListNode):
+                raise Diagnostic("expected (let ((name initializer) ...) body ...)", span)
+            bindings, values = {}, []
+            for row in args[0].items:
+                row_span = _span(row, span)
+                if not isinstance(row, ListNode) or len(row.items) != 2:
+                    raise Diagnostic("expected (name initializer) binding", row_span)
+                name = _local_name(row.items[0], row_span)
+                name_span = _span(row.items[0], row_span)
+                if name in bindings:
+                    raise Diagnostic("duplicate let binding", name_span)
+                value = child(row.items[1])
+                value.type.require(_SCALARS, value.span)
+                value.type.default()  # fixed at declaration, not by subsequent reads
+                bindings[name] = _Binding(name, value.type, name_span)
+                values.append(value)
+            body = self._seq(args[1:], env.new_child(bindings), span, discard, initializer)
+            return _Expr("let", body.type, span, (*values, body), tuple(bindings.values()))
+        if op == "setf":
+            arity(2)
+            if initializer:
+                raise Diagnostic("assignment is not allowed in a persistent initializer", span)
+            name = _local_name(args[0], span)
+            target_span = _span(args[0], span)
+            if name not in env:
+                raise Diagnostic("unknown assignment target", target_span)
+            binding = env[name]
+            value = child(args[1])
+            value.type.equal(binding.type, value.span)
+            return _Expr("setf", binding.type, span, (value,), (binding, target_span))
+        if op == "if":
+            if len(args) not in (2, 3):
+                raise Diagnostic("if expects a test, then branch, and optional else", span)
+            test = child(args[0])
+            test.type.require(frozenset((Scalar.BOOL,)), test.span)
+            if len(args) == 2:
+                return _Expr("if", _fixed(None), span,
+                             (test, child(args[1], True), _Expr("seq", _fixed(None), span)))
+            yes, no = child(args[1], discard), child(args[2], discard)
+            no.type.equal(yes.type, no.span)
+            return _Expr("if", yes.type, span, (test, yes, no))
+        if op in ("and", "or", "not"):
+            if op == "not":
+                arity(1)
+            values = tuple(child(arg) for arg in args)
+            for value in values:
+                value.type.require(frozenset((Scalar.BOOL,)), value.span)
+            return _Expr(op, _fixed(Scalar.BOOL), span, values)
+        if op in ARITHMETIC or op in COMPARISONS:
+            arity(2)
+            left, right = (child(arg) for arg in args)
+            left.type.require(INTEGER_TYPES, left.span)
+            right.type.require(INTEGER_TYPES, right.span)
+            right.type.equal(left.type, right.span)
+            return _Expr("numeric", left.type if op in ARITHMETIC else _fixed(Scalar.BOOL),
+                         span, (left, right), op)
+        key = builtin(op)
+        if key in ("i32", "u32"):
+            arity(1)
+            typ = TYPE_NAMES[key]
+            if isinstance(args[0], Literal) and type(args[0].value) is int:
+                # Direct casts of mathematical literals are allowed to truncate.
+                return _Expr("cast-literal", _fixed(typ), span, data=args[0].value)
+            value = child(args[0])
+            value.type.require(INTEGER_TYPES, value.span)
+            return _Expr("cast", _fixed(typ), span, (value,), key)
+        if key is not None:
+            raise Diagnostic(f"unsupported scalar operation or type: {op}", span)
+        if op in CORE:
+            raise Diagnostic(f"{op} is unsupported here in the scalar frontend", span)
+        if op.startswith("&"):
+            raise Diagnostic("runtime references/handles are unsupported in package v1", span)
+        if initializer:
+            raise Diagnostic("calls are not allowed in a persistent initializer", span)
+        if op in self.functions:
+            function = self.functions[op]
+            arity(len(function.params))
+            self._check_routine(function, span)
+            values = tuple(child(arg) for arg in args)
+            for value, param in zip(values, function.params):
+                value.type.require(param.type.root().choices, value.span)
+            return _Expr("inline", _fixed(function.body.concrete), span, values, function)
+        export = self.scope.resolve(op, span)
+        if not isinstance(export, Native):
+            raise Diagnostic(f"fixture constant is not callable: {export.name}", span)
+        arity(len(export.args))
+        values = tuple(child(arg) for arg in args)
+        for value, typ in zip(values, export.args):
+            value.type.require(frozenset((typ,)), value.span)
+        return _Expr("native", _fixed(export.result), span, values, export)
+
+    def _finish(self, expr):
+        for child in expr.args:
+            self._finish(child)
+        expr.concrete = typ = expr.type.concrete(expr.span)
+        op, args = expr.op, expr.args
+        expr.pure = op not in ("load", "setf", "native", "inline") and all(a.pure for a in args)
+        if op == "constant":
+            if not typ.fits(expr.data):
+                raise Diagnostic(f"integer literal out of range for {typ.value}", expr.span)
+            expr.known = expr.data
+        elif op in ("cast", "cast-literal"):
+            value = expr.data if op == "cast-literal" else args[0].known
+            same = op == "cast" and args[0].concrete is typ
+            if not same and (value is None or not typ.fits(value)):
+                self.warnings.append(Diagnostic(f"potentially lossy explicit cast to {typ.value}", expr.span))
+            if value is not None:
+                bits = value & 0xFFFFFFFF
+                expr.known = bits - (1 << 32) if typ is Scalar.I32 and bits >= 1 << 31 else bits
+        elif op == "numeric":
+            left, right = args
+            x, y, operator = left.known, right.known, expr.data
+            if operator == "/" and y == 0:
+                raise Diagnostic("division by zero", right.span)
+            if x is not None and y is not None:
+                value = _calculate(operator, x, y)
+                if not typ.fits(value):
+                    raise Diagnostic(f"checked arithmetic overflow for {typ.value}", expr.span)
+                expr.known = value
+        elif op == "not" and args[0].known is not None:
+            expr.known = int(not args[0].known)
+        elif op in ("and", "or"):
+            stop = int(op == "or")
+            # If an earlier operand short-circuits, it yields the same
+            # absorbing value. Knowing the result does not make operands pure.
+            if any(value.known == stop for value in args):
+                expr.known = stop
+            elif all(value.known is not None for value in args):
+                expr.known = 1 - stop
+        elif op == "if":
+            test, yes, no = args
+            if test.known is not None:
+                expr.known = (yes if test.known else no).known
+            elif yes.known == no.known:
+                expr.known = yes.known
+        elif op in ("let", "seq", "setf") and args:
+            expr.known = args[-1].known
+
+
+def _calculate(op, x, y):
+    if op == "/":
+        magnitude = abs(x) // abs(y)
+        return -magnitude if (x < 0) != (y < 0) else magnitude
+    if op == "+":
+        return x + y
+    if op == "-":
+        return x - y
+    if op == "*":
+        return x * y
+    comparison = {"=": x == y, "/=": x != y, "<": x < y, "<=": x <= y,
+                  ">": x > y, ">=": x >= y}
+    return int(comparison[op])
+
+
+class _Emitter:
+    def __init__(self, compiler: _Compiler, binding: EntryBinding):
+        self.compiler = compiler
+        self.binding = binding
+        self.code: list[Instruction] = []
+        self.imports: dict[int, Native] = {}
+        self.labels = 0
+        self.depth = 0
+        self.inline: tuple[Span, ...] = ()
+
+    def entry(self, routine):
+        locals_ = self._locals(routine.params)
+        # Entry arguments already occupy the stack, bottom to top. STORE
+        # consumes the top first. The body cannot read until all are stored.
+        for param in reversed(routine.params):
+            self._emit(Op.STORE, param.span, locals_[param])
+        self._expr(routine.body, ChainMap(locals_))
+        self._emit(Op.HALT, routine.span)
+        signature = tuple(param.type.concrete(param.span) for param in routine.params)
+        return Entry(self.binding.name, self.binding.id, self.binding.profile,
+                     signature, routine.body.concrete, tuple(self.code))
+
+    def _locals(self, bindings):
+        result = {}
+        for binding in bindings:
+            typ = binding.type.concrete(binding.span)
+            assert typ is not None
+            result[binding] = self.compiler.slot(Cell(typ, 0), None, binding.span)
+        return result
+
+    def _emit(self, op, span, operand=None):
+        self.compiler.emitted += 1
+        if self.compiler.emitted > _WORK:
+            raise Diagnostic("scalar IR instruction limit exceeded", span)
+        self.code.append(Instruction(op, operand, span, self.inline))
+
+    def _label(self):
+        label = self.labels
+        self.labels += 1
+        return label
+
+    def _index(self, binding, locals_):
+        if binding in self.compiler.state_indices:
+            return self.compiler.state_indices[binding]
+        # Only parameters and let-bindings with preceding stores are
+        # published in locals_. Caller locals cannot enter a callee scope.
+        assert binding in locals_, "private slot is not definitely initialized"
+        return locals_[binding]
+
+    def _expr(self, expr, locals_):
+        self.compiler.lowering_work += 1
+        if self.compiler.lowering_work > _WORK:
+            raise Diagnostic("scalar lowering work limit exceeded", expr.span)
+        self.depth += 1
+        if self.depth > _DEPTH:
+            raise Diagnostic("scalar inlined expression depth limit exceeded", expr.span)
+        try:
+            self._expression(expr, locals_)
+        finally:
+            self.depth -= 1
+
+    def _expression(self, expr, locals_):
+        op, args, span, typ = expr.op, expr.args, expr.span, expr.concrete
+        if typ is not None and expr.known is not None and expr.pure:
+            self._emit(Op.PUSH, span, Cell(typ, expr.known))
+        elif op == "seq":
+            for child in args:
+                self._expr(child, locals_)
+        elif op == "discard":
+            self._expr(args[0], locals_)
+            if args[0].concrete is not None:
+                self._emit(Op.DROP, span)
+        elif op == "load":
+            self._emit(Op.LOAD, span, self._index(expr.data, locals_))
+        elif op == "setf":
+            self._expr(args[0], locals_)
+            binding, target_span = expr.data
+            slot = self._index(binding, locals_)
+            self._emit(Op.STORE, target_span, slot)
+            self._emit(Op.LOAD, target_span, slot)
+        elif op == "let":
+            new = self._locals(expr.data)
+            # Per initializer, the RHS sees only the *outer* environment.
+            for value, (binding, slot) in zip(args[:-1], new.items()):
+                self._expr(value, locals_)
+                self._emit(Op.STORE, binding.span, slot)
+            self._expr(args[-1], locals_.new_child(new))
+        elif op == "inline":
+            if len(self.inline) >= _INLINE_DEPTH:
+                raise Diagnostic("defun inline depth limit exceeded", span)
+            routine = expr.data
+            new = self._locals(routine.params)
+            # Don't substitute expressions. Evaluate once (even if unused),
+            # in caller scope, and store before executing any callee code.
+            for value, slot in zip(args, new.values()):
+                self._expr(value, locals_)
+                self._emit(Op.STORE, value.span, slot)
+            previous = self.inline
+            self.inline = (*previous, span)
+            try:
+                self._expr(routine.body, ChainMap(new))
+            finally:
+                self.inline = previous
+        elif op == "if":
+            no, end = self._label(), self._label()
+            self._expr(args[0], locals_)
+            self._emit(Op.JZ, span, no)
+            self._expr(args[1], locals_)
+            self._emit(Op.JMP, span, end)
+            self._emit(Op.LABEL, span, no)
+            self._expr(args[2], locals_)
+            self._emit(Op.LABEL, span, end)
+        elif op == "not":
+            yes, end = self._label(), self._label()
+            self._expr(args[0], locals_)
+            self._emit(Op.JZ, span, yes)
+            self._emit(Op.PUSH, span, Cell(Scalar.BOOL, 0))
+            self._emit(Op.JMP, span, end)
+            self._emit(Op.LABEL, span, yes)
+            self._emit(Op.PUSH, span, Cell(Scalar.BOOL, 1))
+            self._emit(Op.LABEL, span, end)
+        elif op in ("and", "or"):
+            self._short_circuit(expr, locals_)
+        elif op == "native":
+            for arg in args:
+                self._expr(arg, locals_)
+            self._native(expr.data, span)
+        elif op in ("numeric", "cast"):
+            for arg in args:
+                self._expr(arg, locals_)
+            if op == "cast" and args[0].concrete is typ:
+                return  # representation and type both unchanged
+            if expr.known is not None:
+                # Known result with effectful operands: preserve their order
+                # and evaluation, but no wrapper is needed to compute bits.
+                for _ in args:
+                    self._emit(Op.DROP, span)
+                self._emit(Op.PUSH, span, Cell(typ, expr.known))
+            else:
+                native = self.compiler.scope.catalog.require_intrinsic(expr.data, args[0].concrete, span)
+                self._native(native, span)
+        else:
+            raise AssertionError(f"unhandled scalar expression: {op}")
+
+    def _short_circuit(self, expr, locals_):
+        args, span = expr.args, expr.span
+        # Empty and/or are pure constants, handled before reaching this method.
+        if len(args) == 1:
+            self._expr(args[0], locals_)
+            return
+        short, end = self._label(), self._label()
+        is_or = expr.op == "or"
+        for arg in args[:-1]:
+            self._expr(arg, locals_)
+            if is_or:
+                next_arg = self._label()
+                self._emit(Op.JZ, span, next_arg)
+                self._emit(Op.JMP, span, short)
+                self._emit(Op.LABEL, span, next_arg)
+            else:
+                self._emit(Op.JZ, span, short)
+        self._expr(args[-1], locals_)
+        self._emit(Op.JMP, span, end)
+        self._emit(Op.LABEL, span, short)
+        self._emit(Op.PUSH, span, Cell(Scalar.BOOL, int(is_or)))
+        self._emit(Op.LABEL, span, end)
+
+    def _native(self, native, span):
+        if native.effects is Effects.MAY_BLOCK or (
+                self.binding.profile is Profile.INLINE and native.effects is not Effects.INLINE_SAFE):
+            raise Diagnostic(f"native {native.name} is not permitted for "
+                             f"{self.binding.profile.name} package v1 entry", span)
+        self.imports[native.id] = native
+        self._emit(Op.NATIVE, span, native)
+
+
+def lower_sources(sources: Mapping[str, str], *, fixtures: FixtureExports,
+                  interfaces: tuple[FixtureInterface, ...], tier: str = "builtins",
+                  limits: Limits = Limits()) -> Lowered:
+    """Compile named source texts; no files, manifests, bytes or C are produced."""
+    catalog = Catalog(fixtures)
+    by_name = {}
+    interface_ids = set()
+    for descriptor in interfaces:
+        if descriptor.behavior in by_name or not valid_id(descriptor.id):
+            raise ValueError(f"invalid or duplicate fixture interface: {descriptor.behavior}")
+        if descriptor.id in interface_ids:
+            raise ValueError(f"duplicate fixture interface ID: {descriptor.id}")
+        interface_ids.add(descriptor.id)
+        by_name[descriptor.behavior] = descriptor
+        ids, names = set(), set()
+        for entry in descriptor.entries:
+            if (not valid_id(entry.id, default=True) or entry.id in ids or entry.name in names
+                    or (entry.id == 0) != (entry.name is None)
+                    or not isinstance(entry.profile, Profile)):
+                raise ValueError(f"invalid or duplicate fixture entry: {entry.name}")
+            ids.add(entry.id)
+            names.add(entry.name)
+    behaviors, warnings, defined = [], [], set()
+    for filename in sorted(sources):
+        expander = Expander(tier, limits, reserved=RESERVED_NAMES, allow_qualified_macros=False)
+        forms = expander.expand(read(sources[filename], filename, limits))
+        scope = FileScope(catalog, (f for f in forms if head(f) in ("import", "use")))
+        scope.check_macro_names(expander.macro_definitions())
+        for form in forms:
+            if head(form) in ("import", "use"):
+                continue
+            if head(form) != "behavior" or len(form.items) < 2:
+                raise Diagnostic("expected (behavior name ...) or file-scoped import/use; "
+                                 "static configuration is not supported", form.span)
+            name = _decl_name(form.items[1], form.span)
+            if name in defined:
+                raise Diagnostic(f"duplicate behavior: {name}", form.span)
+            if name not in by_name:
+                raise Diagnostic(f"missing fixture interface for behavior: {name}", form.span)
+            defined.add(name)
+            behaviors.append(_Compiler(scope, by_name[name], warnings).behavior(form))
+    if by_name.keys() - defined:
+        raise Diagnostic(f"missing source behavior: {', '.join(sorted(by_name.keys() - defined))}")
+    return Lowered(tuple(behaviors), tuple(warnings))

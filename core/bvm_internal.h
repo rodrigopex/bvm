@@ -1,0 +1,58 @@
+#ifndef BVM_INTERNAL_H
+#define BVM_INTERNAL_H
+
+#include "bvm_package.h"
+
+#include <limits.h>
+
+_Static_assert(CHAR_BIT == 8, "ISA v0 requires 8-bit bytes");
+_Static_assert(sizeof(uint32_t) == 4, "ISA v0 requires 32-bit cells");
+
+static inline size_t bvm_instruction_width(uint8_t op)
+{
+    static const uint8_t widths[BVM_OP_COUNT] = BVM_ISA_V0_WIDTHS;
+    return op < (uint8_t)BVM_OP_COUNT ? widths[op] : 0u;
+}
+
+static inline uint16_t bvm_read_u16(const uint8_t *bytes)
+{
+    return (uint16_t)((uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8));
+}
+
+static inline uint32_t bvm_read_u32(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static inline bool bvm_type_valid(uint8_t type)
+{
+    return type == (uint8_t)BVM_LITERAL_BOOL || type == (uint8_t)BVM_LITERAL_I32 ||
+           type == (uint8_t)BVM_LITERAL_U32;
+}
+
+static inline bool bvm_cell_valid(uint8_t type, uint32_t bits)
+{
+    return bvm_type_valid(type) && (type != (uint8_t)BVM_LITERAL_BOOL || bits <= 1u);
+}
+
+struct bvm_execution {
+    const uint8_t *code;
+    size_t code_size;
+    uint32_t *stack;
+    size_t stack_capacity;
+    uint32_t *data;
+    size_t data_capacity;
+    size_t native_count;
+    const struct bvm_native *raw_natives;
+    const struct bvm_native_authority *const *bindings;
+    bool packaged;
+};
+
+enum bvm_status bvm_run(const struct bvm_execution *vm, size_t depth,
+                         uint16_t fuel, size_t *result_count);
+
+/* Test-only entry point for trusted raw bytecode. Starts with an empty stack. */
+enum bvm_status bvm_exec_raw(struct bvm *vm);
+
+#endif
