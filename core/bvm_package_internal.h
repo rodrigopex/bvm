@@ -11,6 +11,12 @@ enum bvm_status bvm_exec_entry(struct bvm_package_instance *instance,
                                const uint32_t *id, enum bvm_call_context context,
                                const uint32_t *args, size_t argc);
 
+/* Fixed-machine path: verified single thread body, one u32 already staged
+ * on its operand stack. Preflight failures preserve results and input.
+ * Caller serializes operations and consumes staged input on execution. */
+enum bvm_status bvm_exec_machine(struct bvm_package_instance *instance,
+                                 enum bvm_call_context context);
+
 enum {
     BVM_PACKAGE_HEADER_SIZE = 50,
     BVM_PACKAGE_ENTRY_PREFIX = 13,
@@ -32,6 +38,28 @@ struct bvm_entry_cursor {
     const uint8_t *record;
     const uint8_t *code;
 };
+
+/* Only use with a verified view. */
+bool bvm_package_find_entry(const struct bvm_verified_package *view, uint32_t id,
+                            struct bvm_package_entry *out);
+
+/* Non-failing commit after successful admission and any caller checks.
+ * Requires an idle (or new) instance and a verified view for its buffers. */
+void bvm_package_activate_verified(struct bvm_package_instance *instance,
+                                   const struct bvm_verified_package *view);
+
+/* Host fixed-machine policy: authority supplies the exact exposed native set,
+ * no entries or grants. Require one body matching the provisioned signature;
+ * its wire ID is not part of the machine contract. fuel_ceiling is nonzero.
+ * The authority record itself is not retained. Its native descriptors and
+ * everything they reference must stay live through the last use of the view.
+ * Other verification span/lifetime rules still apply. */
+bool bvm_package_machine_authority_valid(const struct bvm_package_authority *authority);
+enum bvm_package_admission bvm_package_verify_machine(
+    struct bvm_verified_package *out, const uint8_t *bytes, size_t size,
+    const struct bvm_package_authority *authority,
+    const struct bvm_package_storage *storage, uint8_t *scratch, size_t scratch_size,
+    uint16_t fuel_ceiling, struct bvm_signature signature);
 
 static inline size_t bvm_signature_size(struct bvm_signature sig)
 {
@@ -73,6 +101,7 @@ static inline bool bvm_package_workspace_fits(size_t capacity, uint16_t length,
 }
 
 enum bvm_package_admission bvm_package_verify_code(const struct bvm_verified_package *view,
-                                                    uint8_t *scratch, size_t scratch_size);
+                                                    uint8_t *scratch, size_t scratch_size,
+                                                    bool thread_only);
 
 #endif

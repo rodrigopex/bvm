@@ -22,8 +22,14 @@ enum bvm_status {
     BVM_ERR_CONTEXT,
     BVM_ERR_NATIVE_FAULT,
     BVM_ERR_FUEL,
-    /* First-use verification of a statically embedded instance failed. */
-    BVM_ERR_ADMISSION
+    /* Package verification failed. */
+    BVM_ERR_ADMISSION,
+    BVM_ERR_NO_PROGRAM,
+    BVM_ERR_SEALED,
+    BVM_ERR_NO_RESULT,
+    BVM_ERR_RESULT_TYPE,
+    BVM_ERR_INPUT_TYPE,
+    BVM_ERR_INPUT_COUNT
 };
 
 struct bvm_native_stack;
