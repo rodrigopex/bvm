@@ -1,0 +1,190 @@
+"""Host-only portable behavior selection over the existing package pipeline."""
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from .macros import head
+from .native_build import (
+    Manifest, ManifestError, _report_json, _symbol, _uint, _unqualified,
+    parse_binding_forms, read_source, _source_signatures,
+)
+from .ir import Scalar
+from .package import emit_package
+from .reader import Diagnostic, ListNode, Literal, Span, Symbol, read
+from .vm_build import _form
+
+
+@dataclass(frozen=True)
+class Trait:
+    name: str
+    manifest: Manifest
+
+
+def _name(node, label):
+    try:
+        return _unqualified(_symbol(node, label), label)
+    except ManifestError as exc:
+        raise Diagnostic(str(exc), node.span) from exc
+
+
+def _options(items, allowed, required, owner):
+    fields, children = {}, []
+    index = 0
+    while index < len(items):
+        item = items[index]
+        if not isinstance(item, Symbol) or not item.name.startswith(":"):
+            children.extend(items[index:])
+            break
+        key = _symbol(item, "a declaration option")
+        if key not in allowed or key in fields:
+            raise Diagnostic(f"unknown or duplicate declaration option: {key}", item.span)
+        if index + 1 == len(items):
+            raise Diagnostic(f"missing value for {key}", item.span)
+        fields[key] = items[index + 1]
+        index += 2
+    missing = required - fields.keys()
+    if missing:
+        raise Diagnostic(f"{owner.items[0].name} requires {', '.join(sorted(missing))}",
+                         owner.span)
+    return fields, children
+
+
+def read_trait(path):
+    text = read_source(path)
+    forms = read(text, str(path))
+    if not forms or head(forms[0]) != "vm-trait" or len(forms[0].items) < 2:
+        raise Diagnostic("expected exactly one (vm-trait NAME ...) declaration",
+                         forms[0].span if forms else Span(str(path), 0, 0, 1, 1))
+    if len(forms) != 1:
+        raise Diagnostic("expected exactly one (vm-trait NAME ...) declaration", forms[1].span)
+    form = forms[0]
+    name = _name(form.items[1], "trait name")
+    fields, natives = _options(form.items[2:], {":id", ":input", ":result"},
+                               {":id", ":input", ":result"}, form)
+    _uint(fields[":id"], 0xFFFFFFFF, "interface ID", 1)
+    for key in (":input", ":result"):
+        if _symbol(fields[key], "u32") not in ("u32", "type.u32"):
+            raise Diagnostic("trait contract supports only u32 input and result", fields[key].span)
+    for native in natives:
+        if head(native) != "defnative":
+            raise Diagnostic("vm-trait permits only keyword defnative declarations", native.span)
+    span = form.span
+    contract = (
+        _form(span, "interface", fields[":id"]),
+        _form(span, "entry-abi", Symbol("machine_run", span),
+              # This ID is the existing fixed-machine single run entry.
+              Literal(1, span), ListNode((fields[":input"],), span),
+              fields[":result"], Symbol("thread", span)),
+    )
+    behavior = _form(span, "behavior", Symbol("machine_body", span))
+    # Attribute legacy declaration validation errors to the original native,
+    # including C spelling and intrinsic validation, before collective checks.
+    for native in natives:
+        try:
+            parse_binding_forms(text, (*contract, native, behavior))
+        except ManifestError as exc:
+            raise Diagnostic(str(exc), native.span) from exc
+    try:
+        manifest, _ = parse_binding_forms(text, (*contract, *natives, behavior))
+    except ManifestError as exc:
+        raise Diagnostic(str(exc), form.span) from exc
+    return Trait(name, manifest)
+
+
+def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"):
+    """Compile selected source once, shared by standalone and VM preload builds."""
+    text = read_source(source)
+    forms = read(text, str(source))
+    behaviors, prelude = {}, []
+    for form in forms:
+        if head(form) in ("import", "use", "defmacro"):
+            prelude.append(form)
+            continue
+        if head(form) != "behavior" or len(form.items) < 2:
+            raise Diagnostic("portable source permits behavior, import, use and defmacro",
+                             form.span)
+        name = _name(form.items[1], "behavior name")
+        if name in behaviors:
+            raise Diagnostic(f"duplicate behavior name: {name}", form.items[1].span)
+        fields, body = _options(form.items[2:], {":requires", ":input"},
+                                {":requires", ":input"}, form)
+        _name(fields[":requires"], "required trait")
+        _name(fields[":input"], "input binding")
+        behaviors[name] = (form, fields, body)
+    location = forms[0].span if forms else Span(str(source), 0, 0, 1, 1)
+    if not behaviors:
+        raise Diagnostic("portable source requires at least one behavior", location)
+    if behavior_name is None:
+        if len(behaviors) != 1:
+            raise Diagnostic("select --behavior NAME when source does not contain exactly one behavior",
+                             location)
+        behavior_name = next(iter(behaviors))
+    # Lizp source identifiers are case-insensitive, including CLI selection.
+    behavior_name = behavior_name.lower()
+    if behavior_name not in behaviors:
+        raise Diagnostic(f"unknown behavior: {behavior_name}", location)
+    form, fields, body = behaviors[behavior_name]
+    # Namespace directives are file-wide, but the normal expander registers
+    # macros sequentially. Later definitions cannot rewrite an earlier body.
+    trailing = tuple(directive for directive in prelude
+                     if head(directive) == "defmacro" and directive.span.start > form.span.start)
+    prelude = [directive for directive in prelude
+               if head(directive) != "defmacro" or directive.span.start < form.span.start]
+    if fields[":requires"].name != trait.name:
+        raise Diagnostic(f"behavior requires {fields[':requires'].name}, supplied trait is {trait.name}",
+                         fields[":requires"].span)
+    # Import only namespaces exported by this supplied trait, in this selected
+    # behavior's lowering input. No unselected body or declaration enters scope.
+    namespaces = sorted({row.native.name.rpartition(".")[0] for row in trait.manifest.natives
+                         if not row.native.name.startswith("lizp.scalar.")})
+    imports = tuple(_form(fields[":requires"].span, "import",
+                          Symbol(ns, fields[":requires"].span)) for ns in namespaces)
+    declarations, expressions = [], []
+    for node in body:
+        if head(node) in ("defvar", "defun"):
+            declarations.append(node)
+        elif head(node) in ("defentry", "defentry-default", "on", "behavior",
+                            "native", "defnative", "interface", "entry-abi", "vm"):
+            raise Diagnostic("behavior cannot redeclare its contract or public entries", node.span)
+        else:
+            expressions.append(node)
+    if not expressions:
+        raise Diagnostic("behavior requires a result expression", form.span)
+    # Avoid private declarations and symbols appearing inside macro templates.
+    names, pending = set(), [*imports, *prelude, form]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Symbol):
+            names.add(node.name)
+        elif isinstance(node, ListNode):
+            pending.extend(node.items)
+    entry_name, suffix = "machine_run", 0
+    while entry_name in names:
+        suffix += 1
+        entry_name = f"machine_run_{suffix}"
+    param, span = fields[":input"], form.span
+    args = ListNode((ListNode((param, Symbol("u32", param.span)), param.span),), param.span)
+    entry = _form(span, "defentry", Symbol(entry_name, span), args,
+                  Symbol(":returns", span), Symbol("u32", span), *expressions)
+    behavior = _form(span, "behavior", Symbol("machine_body", span), *declarations, entry)
+    manifest = trait.manifest
+    manifest = replace(manifest, entries=(replace(manifest.entries[0], name=entry_name),))
+    _, lowered, warnings = _source_signatures(
+        manifest, text, tier, source_name=str(source),
+        forms=(*imports, *prelude, behavior, *trailing))
+    if (len(lowered.entries) != 1 or lowered.entries[0].args != (Scalar.U32,)
+            or lowered.entries[0].result is not Scalar.U32):
+        raise ManifestError("behavior requires one u32-to-u32 body")
+    return emit_package(lowered), tuple(warnings)
+
+
+def build_trait(source, output_dir, *, trait_path, behavior_name=None, tier="builtins"):
+    compiled, warnings = compile_trait_behavior(
+        source, read_trait(trait_path), behavior_name=behavior_name, tier=tier)
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "package.bvmp").write_bytes(compiled.data)
+    (output / "package.inc").write_text(
+        ", ".join(f"0x{byte:02x}" for byte in compiled.data) + "\n", encoding="ascii")
+    (output / "resources.json").write_bytes(_report_json(compiled))
+    return warnings

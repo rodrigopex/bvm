@@ -1,0 +1,3 @@
+(vm trait_empty :implements counter
+  :stack-cells 4 :data-cells 8 :binding-slots 2
+  :scratch-bytes 2048 :package-bytes 1024 :fuel 64)

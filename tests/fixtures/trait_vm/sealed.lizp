@@ -1,0 +1,1 @@
+(vm trait_sealed :implements counter :preload once :sealed t)

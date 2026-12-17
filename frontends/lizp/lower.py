@@ -712,6 +712,20 @@ def lower_sources(sources: Mapping[str, str], *, fixtures: FixtureExports,
                   interfaces: tuple[FixtureInterface, ...], tier: str = "builtins",
                   limits: Limits = Limits()) -> Lowered:
     """Compile named source texts; no files, manifests, bytes or C are produced."""
+    files = ((name, read(sources[name], name, limits)) for name in sorted(sources))
+    return _lower_files(files, fixtures, interfaces, tier, limits)
+
+
+def lower_forms(sources: Mapping[str, tuple], *, fixtures: FixtureExports,
+                interfaces: tuple[FixtureInterface, ...], tier: str = "builtins",
+                limits: Limits = Limits()) -> Lowered:
+    """Lower already-read syntax, retaining original spans in generated sections."""
+    return _lower_files(((name, sources[name]) for name in sorted(sources)),
+                        fixtures, interfaces, tier, limits)
+
+
+def _lower_files(files, fixtures, interfaces, tier, limits):
+    """Share per-file lowering; the text reader stays lazy and filename-ordered."""
     catalog = Catalog(fixtures)
     by_name = {}
     interface_ids = set()
@@ -731,9 +745,9 @@ def lower_sources(sources: Mapping[str, str], *, fixtures: FixtureExports,
             ids.add(entry.id)
             names.add(entry.name)
     behaviors, warnings, defined = [], [], set()
-    for filename in sorted(sources):
+    for filename, source_forms in files:
         expander = Expander(tier, limits, reserved=RESERVED_NAMES, allow_qualified_macros=False)
-        forms = expander.expand(read(sources[filename], filename, limits))
+        forms = expander.expand(source_forms)
         scope = FileScope(catalog, (f for f in forms if head(f) in ("import", "use")))
         scope.check_macro_names(expander.macro_definitions())
         for form in forms:

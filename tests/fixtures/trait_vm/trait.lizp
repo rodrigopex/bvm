@@ -1,0 +1,5 @@
+(vm-trait counter :id 9100 :input u32 :result u32
+  (defnative counter.step :id 17 :args (u32) :returns u32
+    :effects nonblocking :c-function counter_step :binding adapter)
+  (defnative counter.frame :id 18 :args (u32) :returns u32
+    :effects nonblocking :c-function counter_frame :binding frame))
