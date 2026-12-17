@@ -65,8 +65,9 @@ default: the device independently checks the embedded package before first
 execution. **Trusted embedded** is opt-in: the build checks the package on the
 host and links the bytecode and bindings directly, without the target package
 verifier. Use it only for behaviors you trust as part of the firmware image.
-Typed Zbus events and runtime replacement, including bytecode-only OTA
-updates, are [planned](PLAN.md), not available today.
+Typed Zbus events and on-device runtime replacement, including bytecode-only
+OTA updates, are [planned](PLAN.md). The host replacement proof is described
+below.
 
 ## Controller footprint benchmark
 
@@ -97,6 +98,47 @@ The [checked-in runner](samples/zephyr/controller/README.md#reproduce-on-qemu_co
 reproduces the C and BVM comparison with Minimal libc. The
 [matched Picolibc comparison](samples/zephyr/controller/README.md#matched-lua_zephyr-comparison)
 above is recorded separately; the Lua harness is not included in that runner.
+
+## Phase 7A: Same console, different cartridges
+
+Think of the VM as a game console and a compiled Lizp behavior (`.bvmp`)
+as a cartridge. Swapping cartridges changes what the console does, not
+how the controller connects or what hardware the console has. Likewise,
+a replacement behavior can change the policy without changing the VM's
+input and result types, native bindings, or memory limits.
+
+```mermaid
+flowchart TD
+    A["Cartridge A: behavior package"]
+    B["Cartridge B: replacement package"]
+    C["Application C: push, run, pop"]
+    subgraph Console["Console: fixed firmware VM"]
+        V["Verify candidate against the machine contract"]
+        P["One active behavior"]
+        R["Fixed input, results, natives, and memory limits"]
+        R --> V
+        V -->|"If compatible and idle"| P
+    end
+    A --> V
+    B --> V
+    C --> R
+    R -->|"Run"| P
+```
+
+A reloadable VM starts empty or preloaded. It verifies a candidate before
+swapping it in, and a rejected candidate leaves the existing behavior and
+state intact. A successful swap starts the new behavior from its declared
+initial state. An explicitly sealed VM does not accept replacements.
+
+This is the [Phase 7A host milestone](PLAN.md#phase-7--verified-runtime-replacement-and-bytecode-only-ota),
+not an OTA feature. It proves the fixed contract and idle replacement on
+the host. The [current design](spec/single-entry-input-proposal.md) describes
+how Lizp `(vm …)` declares the machine separately from the behavior it runs.
+The [portable behavior host proof](frontends/lizp/README.md#end-to-end-host-portability-proof-portability-checkpoint-4)
+compiles a named behavior against a shared `vm-trait`, then loads identical
+package bytes on two generated machines with different capacities.
+On-device bytecode updates, authentication, and power-loss handling remain
+Phase 7B work.
 
 ## Build and run on a host
 

@@ -53,6 +53,221 @@ byte-for-byte compatible with the archived prototype's location-free error
 strings. The historical runner is unchanged and remains the compatibility
 reference, not an import in production tests.
 
+## Portable behavior package without a VM (portability checkpoint 1)
+
+This host-only path reads one explicitly supplied trait file, not a machine
+declaration or C header. The trait owns a stable, nonzero `u32` interface ID,
+the fixed `u32` input/result contract, and ordinary keyword `defnative`
+declarations with explicit native IDs, signatures, effects and C bindings:
+
+```lisp
+;; counter.lizp
+(vm-trait counter :id 9100 :input u32 :result u32
+  (defnative counter.step :id 17 :args (u32) :returns u32
+    :effects nonblocking :c-function counter_step :binding adapter))
+```
+
+```lisp
+;; policy.lizp
+(behavior once :requires counter :input value
+  (counter.step value))
+(behavior twice :requires counter :input value
+  (counter.step (counter.step value)))
+```
+
+```sh
+python3 -B tools/lizpc policy.lizp --emit package --trait counter.lizp \
+  --behavior once --out-dir build/portable-once
+python3 -B tools/lizpc policy.lizp --emit package --trait counter.lizp \
+  --behavior twice --out-dir build/portable-twice
+```
+
+Each command emits only `package.bvmp`, `package.inc`, and `resources.json`.
+The normal frontend and package-v1 emitter calculate exact package, operand
+stack, persistent/private data, binding-slot, fuel and verifier-scratch
+requirements; no machine capacity is imposed. Only used native imports enter
+the package. Valid C binding spelling or adapter/frame changes do not change
+package bytes. C declarations are validated as trait metadata, but no C
+prototype, header, implementation, wrapper or machine is read or emitted.
+
+`--behavior` is optional with exactly one behavior and required with multiple
+behaviors. Selection, like source identifiers, is case-insensitive. Duplicate
+behavior names are rejected throughout the source. Every behavior header must
+declare `:requires TRAIT :input LOCAL`; only the selected body is lowered and
+its required trait must match the supplied trait. Distinct requirements may
+coexist in one source. Requiring a trait imports its qualified native names
+only for the selected behavior, without bare aliases. File-level `import`,
+`use`, and `defmacro` retain existing rules: namespace directives are file-wide,
+but only macros defined before the selected behavior are visible to its body.
+The trait is the sole native
+catalog, so these directives cannot obtain extra permissions. Private `defvar`
+and `defun` declarations are supported in the selected body, with existing
+initialization, typing and macro budgets. Original body, declaration, warning
+and macro-expansion locations are preserved.
+
+Trait files contain exactly one `vm-trait`; no composition or automatic file
+discovery is supported. Options precede native declarations or body forms.
+Native IDs/names, required options, signatures, effects and C binding metadata
+are validated; behavior code cannot supply native declarations, interface
+overrides, grants or public entries. For standalone output, `--trait` requires `--emit package` and
+rejects `--declarations`, `--embedded-instance`, `--grant`, and
+`--trusted-embedded`; `--behavior` requires `--trait`.
+
+Standalone compilation does not generate machines or change runtime admission,
+wire encoding, target activation or OTA. Existing pre-7A firmware-linked
+`--emit instance`, `--emit package --declarations`, and `--emit raw` builds
+remain unchanged. The provisional machine-bound `--vm` option and standalone
+`(body …)` workflow have been removed; use named behaviors and `--trait`.
+
+## Trait-backed machine generation (portability checkpoint 2)
+
+This host-only path reuses the fixed-machine generator and current C API.
+Supply the trait explicitly with `--trait`. `:implements` inherits its entire
+native catalog, stable interface ID, and fixed `u32` input/result signature.
+Do not repeat `defnative`, `:interface`, `:input`, or `:result` in the machine;
+there is no per-native grant list.
+
+```lisp
+;; empty.lizp: all six capacity/fuel dimensions must be explicit.
+(vm desk_counter :implements counter
+  :stack-cells 4 :data-cells 8 :binding-slots 1
+  :scratch-bytes 512 :package-bytes 512 :fuel 64)
+
+;; preloaded.lizp: select a named behavior, not an inline body.
+(vm loaded_counter :implements counter :preload once
+  :package-bytes 512)
+```
+
+```sh
+python3 -B tools/lizpc empty.lizp --emit vm --trait counter.lizp \
+  --declarations api.h --out-dir build/trait-empty
+python3 -B tools/lizpc preloaded.lizp --emit vm --trait counter.lizp \
+  --behavior-source policy.lizp --declarations api.h --out-dir build/trait-loaded
+```
+
+`--behavior-source` is the explicit source containing the named `:preload`;
+no file discovery occurs. It requires `:preload`, and `:preload` requires it.
+Machine builds select with `:preload NAME`, not `--behavior`.
+The selected behavior must require the supplied trait. Missing or incorrect
+traits/preloads, mixed legacy/trait options, sealing without a preload,
+and explicit capacities below any preload requirement fail before output.
+Only omitted capacities are inferred from the real compiled preload.
+
+Preload compilation uses exactly the standalone selection/lowering/emission
+path above, preserving source locations, scope, macro order, and identical
+package bytes. C header/prototype checks remain in machine C generation,
+including adapters for unused inherited natives; standalone builds never read
+the header. The generated native `user` context remains `NULL`.
+Outputs are `bvm_machine_NAME.c`, `bvm_machine_NAME.h`, and
+`vm_resources.json`. The report includes the trait name, interface ID,
+input/result types, complete native count and stable ID/type/effect contracts,
+fixed capacities, and optional preload requirements, without source/build paths
+or timestamps.
+
+Compile the generated C and use the shared access header and generic initializer
+described below. Initialization independently
+verifies the embedded package with the ordinary admission path; there is no
+trusted-preload bypass. Preloaded machines remain reloadable unless explicitly
+`:sealed t`. Check init status and deinitialize before reinitializing.
+Target loading and OTA remain later work. Inline-body VM generation has been
+replaced by `:implements` and named `:preload`; there is one replacement workflow.
+
+### Generated C entry point (portability checkpoint 3)
+
+The firmware build explicitly lists its trait-backed VM declaration files:
+
+```sh
+python3 -B tools/lizpc empty.lizp --emit vm-access \
+  --vm-source preloaded.lizp --out-dir build/vm-access
+```
+
+This separate identity-only step emits `lz_vms.h`, without reading traits,
+lowering behaviors, or discovering other files. Each input currently contains
+exactly one VM. Repeat `--vm-source` for additional inputs. Run the per-VM
+generation commands above once each, compile their `.c` files, and add their
+output directories and `build/vm-access` to the include path. Build dependencies
+must include every listed VM source and the generator Python modules.
+Duplicate public names fail before writing the access header and name both
+declaration locations. Input order and absolute paths do not affect linkage.
+An undeclared name fails C compilation, not a runtime lookup.
+
+```c
+#include "lz_vms.h"
+
+struct bvm_vm *vm = LZ_VM_GET(loaded_counter);
+struct bvm_vm_load_result initialized = bvm_init(vm);
+/* Check initialized.status; initialized.admission details verifier rejection. */
+/* After BVM_OK, use bvm_vm_push_u32(vm, ...), run and pop as before. */
+/* Call bvm_vm_deinit(vm) before reinitializing or releasing active bytes. */
+```
+
+`LZ_VM_GET` is a typed `struct bvm_vm *` expression, not an initializer.
+Trait-backed generation no longer emits a machine-specific initializer.
+Generated objects and their private backing have static storage; each carries
+a reference to immutable config/optional preload provisioning. Deinit clears
+runtime state but retains this reference, allowing generic reinitialization.
+Objects are noncopyable, including before init; provisioning binds the runtime
+to its original address. No allocation, registry, or execution is hidden in
+access or init. An invalid preload returns the existing load result by value
+and leaves an initialized empty VM that must be deinitialized before retry.
+Native names beginning `lz_vm_` or `LZ_VM_` are reserved, as are the existing
+generated machine prefixes.
+
+## End-to-end host portability proof (portability checkpoint 4)
+
+The provisional 7A.3 fixtures in `tests/fixtures/vm_generated/` now use the
+shared `trait.lizp` and named behaviors in `replacement.lizp`. No machine
+declaration or C header is read when compiling the standalone behavior:
+
+```sh
+python3 -B tools/lizpc tests/fixtures/vm_generated/replacement.lizp \
+  --emit package --behavior stateful \
+  --trait tests/fixtures/vm_generated/trait.lizp --out-dir build/portable-stateful
+```
+
+The normal host CMake build wires this compilation once into
+`generated/vm/stateful/`, and separately generates two initially empty VMs:
+`demo` has 4 stack cells, 8 data cells, 1 binding slot per bank, 512 scratch
+bytes, 512 package bytes and 64 fuel; `empty` has 8/32/2 cells or slots,
+4096 scratch bytes, 2048 package bytes and 256 fuel.
+Both implement the same `counter` trait and expose its entire native catalog.
+`generated_vm_portability` initializes both via one `lz_vms.h` and
+`bvm_init(LZ_VM_GET(name))`, loads the same immutable byte array into both,
+and uses one push/run/pop helper. It compares the array with the actual
+standalone `.bvmp` file, checks independent persistent counters and exact
+native arguments/effects, and confirms preload byte parity on separate
+reloadable and sealed VMs. Those preload builds recompile the same named
+source for firmware embedding; the two empty portability VMs do not.
+
+The separately compiled `larger` behavior fits `empty` but exceeds `demo`'s
+data capacity. Rejection must report `BVM_PACKAGE_DATA_CAPACITY` and preserve
+the old behavior, state and staged input, then (in a separate scenario) an
+unread result. Hand-assembled negative packages independently exercise malformed
+framing, wrong interface ID, wrong result signature, absent native ID, mismatched
+native effects, and excess data. No native executes during admission.
+The existing lower-level activation, verifier, and pre-7A C/CLI tests remain.
+
+```sh
+cmake -S . -B build/portable-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build/portable-release
+ctest --test-dir build/portable-release --output-on-failure
+```
+
+Machine limits remain fixed after generation. Stack/data units are 32-bit
+cells; binding slots are per bank; scratch/package limits are bytes.
+Empty VMs require all six explicit bounds (at least one stack cell, one fuel
+unit, 66 package bytes and 8 scratch bytes). Data and binding capacity may
+be zero: generation uses `NULL`, not zero-length arrays. Omitted preload
+bounds are inferred; explicit bounds must fit. A minimal preload need not
+leave capacity for a larger replacement. Keep machine and package outputs
+in separate directories. Generated storage separates immutable preload bytes,
+stack, data, two binding banks and reusable verifier scratch. The C caller
+keeps loaded package bytes live and immutable until successful replacement
+or deinit; the VM does not copy them.
+
+All four checkpoints remain a host-only proposal, not a frozen deployment
+API, target loader, structured-input proof or OTA feature.
+
 ## Lowering API
 
 Call `lower_sources({filename: text, ...}, fixtures=..., interfaces=..., tier=...)`
@@ -169,8 +384,9 @@ tools/lizpc tests/fixtures/native_setup/setup.lizp \
 
 Instance output is the default. It requires both `--embedded-instance NAME`
 and `--declarations HEADER`; `--emit instance` selects it explicitly.
-`--emit package` remains the standalone-package workflow and requires
-`--declarations`. For compatibility, `--emit package --embedded-instance NAME`
+Legacy non-trait `--emit package` requires `--declarations`; portable
+`--emit package --trait` instead uses the trait workflow above.
+For compatibility, `--emit package --embedded-instance NAME`
 continues to produce an embedded instance (including with
 `--trusted-embedded`). `--emit raw` is an explicit test-fixture workflow and
 does not accept package build options.
@@ -191,8 +407,8 @@ For a behavior built into firmware, instance output requires
 no `entry-abi` declarations may infer its sole no-argument default entry as
 ID `0` in thread context; its result type comes from typed lowering and its fuel is the emitter's
 exact bound. This applies to verified and `--trusted-embedded` output. An
-explicit `(defentry-default () ...)` is also supported. Package builds without
-`--embedded-instance` still require explicit `entry-abi` declarations, and
+explicit `(defentry-default () ...)` is also supported. Legacy non-trait package
+builds without `--embedded-instance` require explicit `entry-abi` declarations, and
 named entries still require declarations. If any entry ABI is explicit,
 declare all entries explicitly. Keep the interface and native declarations.
 Include the generated instance

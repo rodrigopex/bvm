@@ -119,7 +119,7 @@ milestones. A dash means no second review is required.
 | 4 — native configuration | Sol `high`: manifest, wrapper contract and C provisioning; Luna `high`: wrappers, samples and portable-first build integration | `high` | — |
 | 5 — typed messages and events | Sol `xhigh`: descriptors, target layout and borrowed lifetimes; Luna `high`: adapters, wrappers and direct C tests | `xhigh` | — |
 | 6 — Zbus integration | Sol `xhigh`: context, locking and bounded deferral; Luna `high`: samples, concurrency tests and measurements | `xhigh` | — |
-| 7A — host replacement | Sol `xhigh`: define activation, compatibility and state contract, then implement it after design approval; Luna `high`: transition and failure-path tests | `xhigh` before implementation and at closeout | — |
+| 7A — host replacement | Sol `xhigh`: define activation, compatibility and state contract, then implement it after design approval; Luna `high`: transition and failure-path tests | `xhigh` before implementation and on each checkpoint | `xhigh` once on the integrated fixed-machine milestone |
 | 7B — bytecode-only OTA | Sol `xhigh`: define trust policy and target admission/activation, then implement them after design approval; Luna `high`: target update workflow and rejection tests | `xhigh` before implementation and at closeout | `xhigh` at closeout on trust, activation and target evidence |
 | 8 — bounded coordination | Sol `xhigh`: loop bounds, fuel, waits and cancellation; Luna `high`: macros, adapters and tests, including replacement during and after native waits | `xhigh` | — |
 | 9 — optional Zephlets plugin | Luna `high`: inspect integrations, build the external adapter and test with and without it | `high` | — |
@@ -455,7 +455,200 @@ introduced by the sample. No comparative benchmark is required.
 
 ## Phase 7 — Verified runtime replacement and bytecode-only OTA
 
-1. **7A — host activation proof.** Use trusted host fixtures only, including intentionally invalid test packages; this checkpoint does not admit deployment updates. Use the Phase 2 package and verifier with fixed active and staging storage. Define compatibility with stable entry signatures, the native ABI, capabilities and preallocated resources. Serialize activation at idle with no outstanding borrowed references. Start with explicit state reset; defer preservation, migration and optional rollback. Activation failure leaves the active program and its persistent state unchanged; it does not roll back arbitrary native side effects.
+The [Phase 7A activation proposal](spec/runtime-activation-proposal.md)
+defines VM-owned native authority, a fixed machine input/result contract, and
+caller-owned behavior buffers. Preloaded VMs are reloadable unless
+explicitly sealed. This does not change the Phase 5/6 gates or enable
+target loading.
+
+The [fixed machine contract proposal](spec/single-entry-input-proposal.md)
+replaces the host proof's multi-entry VM API with typed input
+pushes, one machine run, and typed result pops. Machine input and result
+types do not change on replacement. This does not claim the structured-input
+or OTA gates.
+
+Checkpoint **7A.1** implements C-provisioned machine signature and
+single-body admission for one `u32` input and one `u32` result, including
+empty and preloaded machines. It passed its Astra review and the integrated
+host regression suite.
+Checkpoint **7A.2** implements staged push/run/pop and removes the old
+Phase 7A named invocation and signature-query plumbing. One `u32` is staged
+directly on the execution operand stack; rejected context preserves it,
+while execution consumes it even on fault. Astra cleared this checkpoint.
+Checkpoint **7A.3** originally added proposed Lizp `(vm …)` generation and
+machine-bound standalone compilation. Portability checkpoint 4 below migrates
+that provisional spelling to traits and named behaviors.
+Generated typed native wrappers and fixed provisioning eliminate handwritten
+machine descriptors. Empty, reloadable preload and explicitly sealed preload
+all use the existing independent host admission path. Astra cleared this
+checkpoint. See the
+[current frontend spelling and commands](frontends/lizp/README.md#trait-backed-machine-generation-portability-checkpoint-2).
+No pre-Phase-7 firmware-linked API or frozen wire format changes.
+
+Grok 4.7 at `xhigh` cleared the integrated host milestone with no blockers.
+The integrated worktree and final review independently passed 22/22
+Release CTests, 22/22 ASan/UBSan CTests, and 111/111 Lizp frontend tests.
+The old standalone-body diagnostic follow-up is superseded by named behavior
+parsing; the existing lowering's input spill remains a follow-up. This does not validate
+target activation, structured input, or OTA.
+
+The [portable behavior follow-up](spec/portable-behavior-proposal.md)
+plans to remove the standalone behavior build's dependency on a specific
+VM declaration. Its acceptance proof is one compiled package admitted on
+two machines that implement the same VM trait.
+
+Portability checkpoint **1** adds host-only `vm-trait` and selected named
+`behavior :requires … :input …` standalone package compilation with
+`--trait`/`--behavior`, using the normal frontend and package-v1 emitter.
+That standalone path does not generate machines or change runtime admission.
+The interim machine-bound path is superseded by checkpoint 4. See the
+[checkpoint surface](frontends/lizp/README.md#portable-behavior-package-without-a-vm-portability-checkpoint-1).
+
+Portability checkpoint **2** adds host-only trait-backed VM generation with
+`:implements`, named `:preload`, explicit `--trait`/`--behavior-source` inputs,
+full inherited native bindings, fixed capacity reporting and ordinary independent
+preload admission. Empty machines require explicit capacities; preloads infer
+only omitted limits. Current per-machine C APIs and legacy build paths remain.
+Checkpoint 3 adds identity-only `--emit vm-access` over explicit VM sources,
+one `lz_vms.h` with typed `LZ_VM_GET(name)`, and generic `bvm_init()` for
+trait-backed generated objects. Independent preload admission and its detailed
+result are unchanged; private provisioning survives deinit for repeated init.
+Checkpoint **4** migrates the provisional 7A.3 fixtures in place to shared
+traits, named behaviors, a shared access header and generic initialization.
+`generated_vm_portability` compiles `stateful` once as a standalone package
+against its trait, compares its embedded bytes with that `.bvmp`, and loans
+the same immutable buffer to two separately generated, initially empty VMs.
+Different capacities, independent persistent state, exact native effects,
+complete inherited exposure, and separately built preload byte parity are
+checked end to end. A larger named package runs on the larger VM but fails
+the smaller VM's data capacity; separate staged-input and unread-result
+scenarios prove transactional rejection. Independent hand-assembled malformed,
+interface/signature, absent/mismatched native, and data-bound negatives remain.
+The superseded `--vm`, standalone `body`, inline machine body and per-machine
+initializer generator paths are removed, not aliased to new semantics.
+Pre-7A `instance`/`package`/`raw`, lower-level C APIs and package v1 are unchanged.
+
+### Portability checkpoint 4 — worker validation
+
+Validation is against inherited HEAD `cb8dc95648b12baaa6415998f61125b83388131b`
+plus uncommitted Phase 7A and portability checkpoints 1–3, including checkpoint
+3's integrated worker frontier `31f45998-25f4-4130-bc49-fb7f679ae8f1.6273674`,
+plus checkpoint 4. These are fresh worker-local builds, not the parent's
+earlier 26/26 Release result:
+
+```sh
+cmake -S . -B build/portable-c4-sol-release-20261215 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/portable-c4-sol-release-20261215 -j 4
+ctest --test-dir build/portable-c4-sol-release-20261215 --output-on-failure
+cmake -S . -B build/portable-c4-sol-sanitize-20261215 -DCMAKE_BUILD_TYPE=Release -DBVM_SANITIZERS=ON
+cmake --build build/portable-c4-sol-sanitize-20261215 -j 4
+ctest --test-dir build/portable-c4-sol-sanitize-20261215 --output-on-failure
+python3 -B -m unittest discover -s frontends/lizp/tests -v
+git diff --check
+```
+
+All commands exited 0: Release CTest **26/26**, ASan/UBSan CTest **26/26**,
+frontend discovery **136/136**. Compiler: AppleClang 21.0.0.21000401;
+CMake-selected Python 3.15.2. Both CTest suites were repeated successfully
+after the final frontend resource-partition assertion. CTest count stays 26;
+`generated_vm` becomes `generated_vm_portability`, and provisional frontend
+tests are migrated rather than retained as a second workflow. Existing
+firmware-linked host C/CLI coverage passes, including native setup/adapter,
+legacy CLI package/instance/raw, and prototype rejection tests.
+The isolated worker has no `ws/` pinned Zephyr checkout; firmware-linked
+Zephyr/QEMU regressions were **not run here** and remain the parent's gate.
+No target footprint or execution timing was measured.
+
+The generated standalone resource reports are:
+
+| Behavior | Package bytes | Stack cells | Persistent + private data cells | Binding slots | Fuel | Verifier scratch bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| `stateful` | 111 | 1 | 1 + 1 | 1 | 11 | 110 |
+| `larger` | 134 | 1 | 9 + 1 | 1 | 4 | 41 |
+
+The two portability VMs reserve stack/data/bindings-per-bank of 4/8/1 and
+8/32/2, scratch/package bytes of 512/512 and 4096/2048, and fuel ceilings of
+64 and 256. A frontend assertion pins data as the larger behavior's **only**
+over-limit dimension on the smaller VM. These are declared host proof
+reservations, not target RAM/flash measurements. Checkpoint 4 changes no core
+C implementation or VM object layout relative to its inherited baseline.
+No commits, pushes, landing, file deletions, target/OTA changes, ISA additions,
+or package wire changes were made. Ignored build directories are cleanup
+candidates only; deletion requires explicit path approval.
+
+#### Checkpoint 4 — primary Astra revision
+
+The [primary read-only Astra xhigh review](delta://thread/ksQQqtHdZbh3R4W859yDncoyl5LOAF_pO5IBxBAYBxVFZNZNVJ81ozhe_-ms)
+reviewed the initial 209-file source digest
+`3e00dc6938ca6e7ac6fbce0d399f5d561e1f856caaf149e7dd75574e640607e4`.
+It independently passed Release 26/26, ASan/UBSan 26/26, discovery 136/136
+and the host setup sample. It requested one medium test-oracle fix (M1):
+the larger VM's native input arguments were not asserted, and a targeted
+wrong-input mutation survived despite correct implementation behavior.
+
+The revision uses one stateful-run assertion helper to check every ordinary
+invocation's exact two native arguments, result, call-count delta, and unchanged
+observation count; staged/rejection scenarios assert their native arguments
+and effects separately. It also addresses the review's four nonblocking notes:
+a fitting replacement distinguishes reloadable from sealed preloads; a
+`vm-access --vm` negative pins refusal to reinterpret the retired option as
+an abbreviation; stale machine-bound/legacy-only documentation is qualified;
+and both fixture generators declare `vm_resources.json` as a build output.
+Final confirmation is recorded in the same review thread against the submitted
+final source digest, rather than inferred from passing tests.
+
+Fresh post-revision worker validation (all commands exited 0):
+
+```sh
+cmake -S . -B build/portable-c4-sol-final-release-20261215 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/portable-c4-sol-final-release-20261215 -j 4
+ctest --test-dir build/portable-c4-sol-final-release-20261215 --output-on-failure
+cmake -G Ninja -S . -B build/portable-c4-sol-final-sanitize-20261215 -DCMAKE_BUILD_TYPE=Release -DBVM_SANITIZERS=ON
+cmake --build build/portable-c4-sol-final-sanitize-20261215 -j 4
+ctest --test-dir build/portable-c4-sol-final-sanitize-20261215 --output-on-failure
+cmake --build build/portable-c4-sol-final-sanitize-20261215 --target generated/vm/demo/vm_resources.json generated/trait_vm/trait_empty/vm_resources.json
+python3 -B -m unittest discover -s frontends/lizp/tests -v
+git diff --check
+```
+
+Final results: Release **26/26**, ASan/UBSan **26/26**, frontend discovery
+**137/137**; Ninja recognizes both report targets. Resource reservations and
+package sizes are unchanged by the revision. Worker cleanup candidates are
+exactly the four `build/portable-c4-sol-*20261215` directories named in the
+commands above. The reviewer's separate isolated checkout reports
+`build/portable-c4-astra-3e00dc69-release` and
+`build/portable-c4-astra-3e00dc69-san` as its own approval-gated cleanup candidates.
+
+#### Portable behavior — integrated host clearance
+
+All four portability checkpoints were integrated. The source manifest
+matched the Astra-cleared 209-file snapshot
+`a3ba6dcf1eb86ccfe03e7f0affc41dbae01064eef955a1cd63d8b226838a576e`.
+The integrated worktree passed fresh Release CTest **26/26**, Ninja
+Release ASan/UBSan CTest **26/26**, and Lizp discovery **137/137**.
+
+The pinned `PYENV_VERSION=zephyr sh tests/zephyr/controller/benchmark.sh`
+regression on `qemu_cortex_m3` (Zephyr v4.5.0, SDK 1.0.1) matched both
+golden traces in all three existing firmware-linked modes. Flash/static RAM
+were 12,868/6,624 B (C), 14,644/6,688 B (trusted embedded), and
+20,360/8,184 B (target verified), unchanged from the integrated Phase 7A
+controller run. This is not a target activation test.
+
+The [final Grok 4.7 `xhigh` review](delta://thread/ksQQqtHdZbh3R4W859yDncoyl5LOAGAYU5IBxBAYBxVFZNZNVJ81ozhe_-ms)
+independently verified the source hash and cleared the host scope.
+It passed 7/7 focused Release CTests and 137/137 frontend tests. Missing
+source locations for a malformed VM declaration and the compiler's
+existing input spill remain nonblocking follow-ups. Structured input and
+OTA are outside this clearance.
+
+For the fixed-machine follow-on, each implementation agent starts and
+owns the Astra review and fix loop for its checkpoint. After all three
+checkpoints (machine contract and admission, push/run/pop, and Lizp VM
+generation) are integrated and validated, the coordinating agent starts
+one final Grok 4.7 review at `xhigh`. Do not request a separate Grok
+review at each checkpoint. The Phase 7B review gate remains separate.
+
+1. **7A — host activation proof.** Use trusted host fixtures only, including intentionally invalid test packages; this checkpoint does not admit deployment updates. Reuse the Phase 2 package and independent checks with distinct caller-owned active and candidate behavior buffers. Keep the VM's stack and data storage fixed; activation does not copy program bytes. Verify the behavior's declared entries and compare its native imports and resource claims against the VM's authority and capacity. Serialize activation at idle and keep the active behavior immutable until released. Start with explicit state reset; defer preservation, migration and optional rollback. Activation failure leaves the active program and its persistent state unchanged; it does not roll back arbitrary native side effects.
 
    **7A gate:** on the host, activate a compatible artifact at the reserved capacity and show the declared state policy takes effect. Reject truncated, malformed, oversized, incompatible and busy updates and show the active program and state are unchanged and the program remains invocable. If migration or rollback is supported, verify failed migration leaves the active program and state unchanged and test rollback success and rejection. Report active, staging and any rollback storage separately.
 
