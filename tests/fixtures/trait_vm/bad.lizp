@@ -1,0 +1,1 @@
+(vm trait_bad :implements counter :preload once)

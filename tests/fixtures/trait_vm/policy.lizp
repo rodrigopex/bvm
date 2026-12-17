@@ -1,0 +1,3 @@
+(behavior once :requires counter :input value
+  (counter.frame (counter.step value)))
+(behavior identity :requires counter :input value value)

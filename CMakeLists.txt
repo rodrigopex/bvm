@@ -71,6 +71,8 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tools/lizpc"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/cli.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/native_build.py"
+        "${PROJECT_SOURCE_DIR}/frontends/lizp/vm_build.py"
+        "${PROJECT_SOURCE_DIR}/frontends/lizp/trait_build.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/ir.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/lower.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/macros.py"
@@ -203,6 +205,141 @@ if(BUILD_TESTING)
                      "${setup_generated}/package.bvmp")
     set_tests_properties(lizp_native_build lizpc PROPERTIES
                          WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set(vm_source "${PROJECT_SOURCE_DIR}/tests/fixtures/vm_generated")
+    set(vm_generated "${PROJECT_BINARY_DIR}/generated/vm")
+    set(vm_outputs)
+    foreach(pair "machine|demo" "empty|empty" "sealed|sealed" "names|demo_init")
+        string(REPLACE "|" ";" pair "${pair}")
+        list(GET pair 0 source_name)
+        list(GET pair 1 machine_name)
+        set(outputs "${vm_generated}/${machine_name}/bvm_machine_${machine_name}.c"
+                    "${vm_generated}/${machine_name}/bvm_machine_${machine_name}.h"
+                    "${vm_generated}/${machine_name}/vm_resources.json")
+        set(preload_args)
+        if(source_name STREQUAL "sealed" OR source_name STREQUAL "names")
+            set(preload_args --behavior-source "${vm_source}/replacement.lizp")
+        endif()
+        add_custom_command(OUTPUT ${outputs}
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                    "${vm_source}/${source_name}.lizp" --emit vm --declarations api.h
+                    --trait "${vm_source}/trait.lizp" ${preload_args}
+                    --out-dir "${vm_generated}/${machine_name}"
+            DEPENDS "${vm_source}/${source_name}.lizp" "${vm_source}/trait.lizp"
+                    "${vm_source}/replacement.lizp" ${native_generator_dependencies}
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
+        list(APPEND vm_outputs ${outputs})
+    endforeach()
+    add_custom_command(OUTPUT "${vm_generated}/lz_vms.h"
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                "${vm_source}/machine.lizp" --emit vm-access
+                --vm-source "${vm_source}/empty.lizp"
+                --vm-source "${vm_source}/sealed.lizp"
+                --vm-source "${vm_source}/names.lizp" --out-dir "${vm_generated}"
+        DEPENDS "${vm_source}/machine.lizp" "${vm_source}/empty.lizp"
+                "${vm_source}/sealed.lizp" "${vm_source}/names.lizp" ${native_generator_dependencies}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
+    # Each named standalone package is compiled once, never against either VM.
+    foreach(behavior stateful larger)
+        add_custom_command(OUTPUT "${vm_generated}/${behavior}/package.bvmp"
+                                  "${vm_generated}/${behavior}/package.inc"
+                                  "${vm_generated}/${behavior}/resources.json"
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                    "${vm_source}/replacement.lizp" --emit package --behavior "${behavior}"
+                    --trait "${vm_source}/trait.lizp" --out-dir "${vm_generated}/${behavior}"
+            DEPENDS "${vm_source}/replacement.lizp" "${vm_source}/trait.lizp"
+                    ${native_generator_dependencies}
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
+    endforeach()
+    add_custom_command(OUTPUT "${vm_generated}/negative.inc"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${vm_generated}"
+        COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/make_generated_vm_negatives.py"
+                "${vm_generated}/negative.inc"
+        DEPENDS tests/make_generated_vm_negatives.py tests/make_vm_fixtures.py VERBATIM)
+    add_executable(bvm_generated_vm_test "${vm_source}/test.c" ${vm_outputs}
+        "${vm_generated}/stateful/package.inc" "${vm_generated}/larger/package.inc"
+        "${vm_generated}/lz_vms.h" "${vm_generated}/negative.inc")
+    target_include_directories(bvm_generated_vm_test PRIVATE "${vm_source}" "${vm_generated}")
+    target_link_libraries(bvm_generated_vm_test PRIVATE bvm)
+    target_compile_options(bvm_generated_vm_test PRIVATE
+        ${bvm_strict_prototype_flags} ${bvm_sanitizer_flags})
+    add_test(NAME generated_vm_portability COMMAND bvm_generated_vm_test
+             "${vm_generated}/stateful/package.bvmp" "${vm_generated}/larger/package.bvmp")
+    add_test(NAME lizp_vm_build COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+             frontends.lizp.tests.test_vm_build)
+    set_tests_properties(lizp_vm_build PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    add_test(NAME lizp_trait_build COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+             frontends.lizp.tests.test_trait_build)
+    set_tests_properties(lizp_trait_build PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set(trait_vm_source "${PROJECT_SOURCE_DIR}/tests/fixtures/trait_vm")
+    set(trait_vm_generated "${PROJECT_BINARY_DIR}/generated/trait_vm")
+    set(trait_vm_outputs)
+    foreach(pair "empty|trait_empty" "preloaded|trait_preloaded" "sealed|trait_sealed" "bad|trait_bad")
+        string(REPLACE "|" ";" pair "${pair}")
+        list(GET pair 0 source_name)
+        list(GET pair 1 machine_name)
+        set(outputs "${trait_vm_generated}/${machine_name}/bvm_machine_${machine_name}.c"
+                    "${trait_vm_generated}/${machine_name}/bvm_machine_${machine_name}.h"
+                    "${trait_vm_generated}/${machine_name}/vm_resources.json")
+        set(preload_args)
+        if(NOT source_name STREQUAL "empty")
+            set(preload_args --behavior-source "${trait_vm_source}/policy.lizp")
+        endif()
+        add_custom_command(OUTPUT ${outputs}
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                    "${trait_vm_source}/${source_name}.lizp" --emit vm --declarations api.h
+                    --trait "${trait_vm_source}/trait.lizp" ${preload_args}
+                    --out-dir "${trait_vm_generated}/${machine_name}"
+            DEPENDS "${trait_vm_source}/${source_name}.lizp" "${trait_vm_source}/trait.lizp"
+                    "${trait_vm_source}/policy.lizp" ${native_generator_dependencies}
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
+        list(APPEND trait_vm_outputs ${outputs})
+    endforeach()
+    add_custom_command(OUTPUT "${trait_vm_generated}/lz_vms.h"
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                "${trait_vm_source}/empty.lizp" --emit vm-access
+                --vm-source "${trait_vm_source}/preloaded.lizp"
+                --vm-source "${trait_vm_source}/sealed.lizp"
+                --vm-source "${trait_vm_source}/bad.lizp"
+                --out-dir "${trait_vm_generated}"
+        DEPENDS "${trait_vm_source}/empty.lizp" "${trait_vm_source}/preloaded.lizp"
+                "${trait_vm_source}/sealed.lizp" "${trait_vm_source}/bad.lizp"
+                ${native_generator_dependencies}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
+    # Test-only corruption after host generation proves independent admission.
+    add_custom_command(OUTPUT "${trait_vm_generated}/bad_corrupted.c"
+        COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/corrupt_vm_preload.py"
+                "${trait_vm_generated}/trait_bad/bvm_machine_trait_bad.c"
+                "${trait_vm_generated}/bad_corrupted.c"
+        DEPENDS "${trait_vm_generated}/trait_bad/bvm_machine_trait_bad.c"
+                tests/corrupt_vm_preload.py VERBATIM)
+    list(REMOVE_ITEM trait_vm_outputs
+         "${trait_vm_generated}/trait_bad/bvm_machine_trait_bad.c")
+    add_custom_command(OUTPUT "${trait_vm_generated}/standalone/package.inc"
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                "${trait_vm_source}/policy.lizp" --emit package --behavior once
+                --trait "${trait_vm_source}/trait.lizp"
+                --out-dir "${trait_vm_generated}/standalone"
+        DEPENDS "${trait_vm_source}/policy.lizp" "${trait_vm_source}/trait.lizp"
+                ${native_generator_dependencies}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
+    add_executable(bvm_trait_vm_test "${trait_vm_source}/test.c" ${trait_vm_outputs}
+                   "${trait_vm_generated}/standalone/package.inc"
+                   "${trait_vm_generated}/lz_vms.h" "${trait_vm_generated}/bad_corrupted.c")
+    target_include_directories(bvm_trait_vm_test PRIVATE "${trait_vm_source}" "${trait_vm_generated}")
+    target_include_directories(bvm_trait_vm_test PRIVATE "${trait_vm_generated}/trait_bad")
+    target_link_libraries(bvm_trait_vm_test PRIVATE bvm)
+    target_compile_options(bvm_trait_vm_test PRIVATE
+                           ${bvm_strict_prototype_flags} ${bvm_sanitizer_flags})
+    add_test(NAME trait_vm_generated COMMAND bvm_trait_vm_test)
+    add_test(NAME lizp_trait_vm_build COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+             frontends.lizp.tests.test_trait_vm_build)
+    set_tests_properties(lizp_trait_vm_build PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    add_test(NAME lizp_vm_access COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+             frontends.lizp.tests.test_vm_access)
+    set_tests_properties(lizp_vm_access PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+                         ENVIRONMENT "CC=${CMAKE_C_COMPILER}")
     set_tests_properties(native_setup_variants PROPERTIES
                          WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
     if(BVM_SANITIZERS)

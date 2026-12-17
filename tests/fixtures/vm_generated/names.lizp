@@ -1,0 +1,2 @@
+;; Names sharing generated helper suffixes must coexist.
+(vm demo_init :implements counter :preload stateful)

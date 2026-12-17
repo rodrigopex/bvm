@@ -10,7 +10,7 @@ from pathlib import Path
 from tools import bvm_package
 
 from .ir import Effects, Native, Profile, Scalar
-from .lower import lower_sources
+from .lower import lower_forms, lower_sources
 from .macros import head
 from .package import emit_package
 from .reader import Diagnostic, Limits, ListNode, Literal, Symbol, read
@@ -280,7 +280,14 @@ def _native_fields(form, infer_native_ids):
 def parse_bindings(text: str, source: str, *, infer_default: bool = False,
                    infer_native_ids: bool = False) -> tuple[Manifest, str]:
     """Read literal build declarations, leaving only behavior source to lower."""
-    forms = read(text, source)
+    manifest, declarations = parse_binding_forms(
+        text, read(text, source), infer_default=infer_default,
+        infer_native_ids=infer_native_ids)
+    return manifest, without_declarations(text, declarations)
+
+
+def parse_binding_forms(text, forms, *, infer_default=False, infer_native_ids=False):
+    """Validate build declarations from existing syntax without reparsing their spans."""
     behaviors = [form for form in forms if head(form) == "behavior"]
     if len(behaviors) != 1 or len(behaviors[0].items) < 2:
         raise Diagnostic("package mode requires exactly one top-level behavior")
@@ -392,12 +399,11 @@ def parse_bindings(text: str, source: str, *, infer_default: bool = False,
             expected = intrinsic_signatures.get(native.name)
             if expected is None or expected != (native.args, native.result):
                 raise ManifestError(f"intrinsic signature mismatch: {native.name}")
-    return (Manifest(interface_id, behavior, tuple(entries), tuple(natives)),
-            without_declarations(text, declarations))
+    return Manifest(interface_id, behavior, tuple(entries), tuple(natives)), declarations
 
 
 def _source_signatures(manifest: Manifest, source: str, tier: str,
-                       source_name: str = "source.lizp"):
+                       source_name: str = "source.lizp", *, forms=None):
     exports = tuple(d.native for d in manifest.natives
                     if not d.native.name.startswith("lizp.scalar."))
     intrinsics = tuple(d.native for d in manifest.natives
@@ -407,9 +413,10 @@ def _source_signatures(manifest: Manifest, source: str, tier: str,
         tuple(EntryBinding(e.name, e.id, e.profile) for e in manifest.entries)
         or (EntryBinding(None, 0, Profile.THREAD),))
     try:
-        lowered = lower_sources({source_name: source},
-                                fixtures=FixtureExports(natives=exports, intrinsics=intrinsics),
-                                interfaces=(interface,), tier=tier)
+        lower = lower_sources if forms is None else lower_forms
+        lowered = lower({source_name: source if forms is None else forms},
+                        fixtures=FixtureExports(natives=exports, intrinsics=intrinsics),
+                        interfaces=(interface,), tier=tier)
     except (ValueError, Diagnostic) as exc:
         raise ManifestError(str(exc)) from exc
     behavior = lowered.behaviors[0]
@@ -450,7 +457,7 @@ def _c_literal_types(types: tuple[Scalar, ...]) -> str:
 
 
 def generate_c(manifest: Manifest, declarations: str, *, embedded=None,
-               linked=None) -> tuple[str, str]:
+               linked=None, machine=False) -> tuple[str, str]:
     """Return generated header/source with compile-time exact pointer checks."""
     external_declarations = "" if embedded is not None else """\
 extern const struct bvm_entry_authority bvm_manifest_entries[BVM_MANIFEST_ENTRY_COUNT];
@@ -476,13 +483,13 @@ bool bvm_manifest_bind_natives(struct bvm_native_authority *bvm_manifest_out,
 {external_declarations}#endif
 """
     entries = []
-    for e in sorted(manifest.entries, key=lambda row: row.id):
+    for e in sorted(() if machine else manifest.entries, key=lambda row: row.id):
         types = (*e.args, *e.results)
         if types:
             arr = f"bvm_manifest_entry_types_{e.id}"
             entries.append(f"static const uint8_t {arr}[] = {{{_c_literal_types(types)}}};")
     entry_rows = []
-    for e in sorted(manifest.entries, key=lambda row: row.id):
+    for e in sorted(() if machine else manifest.entries, key=lambda row: row.id):
         if e.fuel_ceiling is None:
             raise ManifestError(f"entry {e.id} fuel must be resolved before C generation")
         types = (*e.args, *e.results)
@@ -578,6 +585,11 @@ bool bvm_manifest_bind_natives(struct bvm_native_authority *bvm_manifest_out,
             f"{native.id}u, {int(native.effects)}u, "
             f"{{{len(native.args)}u, {int(native.result is not None)}u, "
             f"{typelist if types else 'NULL'}}}, {call}")
+    if machine:
+        rows = "\n".join(f"    {{{row}, NULL}}," for row in native_rows_code)
+        registry = (f"static const struct bvm_native_authority bvm_manifest_natives[] = {{\n"
+                    f"{rows}\n}};\n" if native_rows else "")
+        return "", "\n".join(native_prelude) + "\n" + registry
     if linked is not None:
         name, report, _ = embedded
         return header, (f'#include "{name}.h"\n#include "{declarations}"\n'

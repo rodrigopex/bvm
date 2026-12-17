@@ -1,0 +1,20 @@
+;; Input is observed as a native effect; persistent count advances per run.
+(behavior stateful :requires counter :input input
+  (defvar state 100 :type u32)
+  (math.step input)
+  (setf state (math.step state))
+  state)
+
+;; Otherwise compatible, but nine persistent slots plus the input spill
+;; exceed demo's eight data cells. It fits empty's 32 data cells.
+(behavior larger :requires counter :input input
+  (defvar a 1 :type u32)
+  (defvar b 2 :type u32)
+  (defvar c 3 :type u32)
+  (defvar d 4 :type u32)
+  (defvar e 5 :type u32)
+  (defvar f 6 :type u32)
+  (defvar g 7 :type u32)
+  (defvar h 8 :type u32)
+  (defvar i 9 :type u32)
+  (math.observe input))

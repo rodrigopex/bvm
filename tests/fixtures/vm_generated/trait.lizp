@@ -1,0 +1,7 @@
+;; Shared semantics: step returns value + 1 modulo 2^32 and records one call.
+(vm-trait counter :id 9100 :input u32 :result u32
+  (defnative math.step :id 17 :args (u32) :returns u32
+    :c-function machine_step :effects nonblocking :binding adapter)
+  ;; Exposed by both VMs, but not imported by the primary stateful package.
+  (defnative math.observe :id 18 :args (u32) :returns u32
+    :c-function machine_observe :effects nonblocking :binding adapter))

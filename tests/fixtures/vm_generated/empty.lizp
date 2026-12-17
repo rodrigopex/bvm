@@ -1,0 +1,4 @@
+;; Larger storage, package, verifier and execution budgets; same trait.
+(vm empty :implements counter
+  :stack-cells 8 :data-cells 32 :binding-slots 2
+  :scratch-bytes 4096 :package-bytes 2048 :fuel 256)

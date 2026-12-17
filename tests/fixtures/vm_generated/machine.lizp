@@ -1,0 +1,4 @@
+;; The smaller empty VM. Both machines receive the same immutable package.
+(vm demo :implements counter
+  :stack-cells 4 :data-cells 8 :binding-slots 1
+  :scratch-bytes 512 :package-bytes 512 :fuel 64)

@@ -1,4 +1,4 @@
-"""Compile Lizp to a firmware-linked instance, standalone package, or raw bytecode."""
+"""Compile Lizp to a linked instance, fixed machine, standalone package, or raw bytecode."""
 
 import argparse
 import re
@@ -12,6 +12,8 @@ from .native_build import build, native_signature, read_source, without_declarat
 from .package import emit_package
 from .reader import Diagnostic, Symbol, read
 from .resolve import EntryBinding, FixtureExports, FixtureInterface
+from .vm_build import build_access, build_vm
+from .trait_build import build_trait
 
 
 C_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z", re.ASCII)
@@ -98,22 +100,64 @@ def compile_raw(source: Path, out_dir: Path) -> None:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="lizpc", description=__doc__)
+    parser = argparse.ArgumentParser(prog="lizpc", description=__doc__, allow_abbrev=False)
     parser.add_argument("source", type=Path)
-    parser.add_argument("--emit", choices=("instance", "package", "raw"), default="instance",
+    parser.add_argument("--emit", choices=("instance", "package", "raw", "vm", "vm-access"), default="instance",
                         help="output a firmware-linked instance (default), a standalone package, "
-                             "or raw test bytecode")
+                             "raw test bytecode, or a fixed machine")
     parser.add_argument("--out-dir", required=True, type=Path)
-    parser.add_argument("--declarations", help="relative trusted C header for instance or package output")
+    parser.add_argument("--declarations", help="relative trusted C header for instance, legacy package, or VM output")
     parser.add_argument("--tier", choices=("builtins", "templates", "programmable"))
     parser.add_argument("--embedded-instance", metavar="NAME",
                         help="generated C instance name (required for instance output)")
     parser.add_argument("--trusted-embedded", action="store_true",
                         help="emit build-checked linked data instead of embedding a target package")
     parser.add_argument("--grant", action="append", type=int, default=[])
+    parser.add_argument("--trait", type=Path, help="explicit VM trait for portable package or VM output")
+    parser.add_argument("--behavior", help="named portable behavior to compile")
+    parser.add_argument("--behavior-source", type=Path,
+                        help="explicit named preload source for --emit vm")
+    parser.add_argument("--vm-source", type=Path, action="append", default=[],
+                        help="additional explicit VM source for --emit vm-access")
     args = parser.parse_args(argv)
     try:
-        if args.emit == "raw":
+        if args.vm_source and args.emit != "vm-access":
+            parser.error("--vm-source requires --emit vm-access")
+        if args.emit == "vm-access":
+            if (args.declarations is not None or args.tier is not None
+                    or args.trait is not None or args.behavior is not None
+                    or args.behavior_source is not None or args.embedded_instance is not None
+                    or args.grant or args.trusted_embedded):
+                parser.error("--emit vm-access accepts only VM sources and --out-dir")
+            build_access([args.source, *args.vm_source], args.out_dir)
+            return 0
+        if args.behavior_source is not None and (args.emit != "vm" or args.trait is None):
+            parser.error("--behavior-source requires --emit vm and --trait")
+        if args.behavior is not None and args.trait is None:
+            parser.error("--behavior requires --trait")
+        if args.emit == "vm" and args.behavior is not None:
+            parser.error("--emit vm selects behavior with :preload, not --behavior")
+        if args.trait is not None and args.emit != "vm":
+            if args.emit != "package":
+                parser.error("--trait requires --emit package or --emit vm")
+            if (args.declarations is not None
+                    or args.embedded_instance is not None or args.grant or args.trusted_embedded):
+                parser.error("--trait does not accept VM, C declaration, instance, grant or trust options")
+            warnings = build_trait(args.source, args.out_dir, trait_path=args.trait,
+                                   behavior_name=args.behavior, tier=args.tier or "builtins")
+            for warning in warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+        elif args.emit == "vm":
+            if args.embedded_instance is not None or args.grant or args.trusted_embedded:
+                parser.error("machine builds do not accept legacy instance/grant/trust options")
+            if args.emit == "vm" and not args.declarations:
+                parser.error("--emit vm requires --declarations")
+            warnings = build_vm(args.source, args.out_dir, declarations=args.declarations,
+                                tier=args.tier or "builtins",
+                                trait_path=args.trait, behavior_source=args.behavior_source)
+            for warning in warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+        elif args.emit == "raw":
             if (args.declarations is not None or args.tier is not None
                     or args.embedded_instance is not None or args.grant or args.trusted_embedded):
                 parser.error("package build options are not supported with --emit raw")
