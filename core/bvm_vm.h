@@ -1,0 +1,110 @@
+#ifndef BVM_VM_H
+#define BVM_VM_H
+
+#include "bvm_package.h"
+
+/* Phase 7A host proof only. An image is a span, not an execution instance. */
+struct bvm_behavior_image {
+    const uint8_t *bytes;
+    size_t size;
+};
+
+struct bvm_vm_config {
+    uint32_t interface_id;
+    /* Fixed at provisioning, including for an empty VM. Checkpoint 7A.1
+     * supports exactly one u32 input and one u32 result. Types are immutable
+     * caller-owned bytes, arguments then results, live until deinit. */
+    struct bvm_signature signature;
+    /* Sorted, strictly increasing IDs. This is the entire exposed set. */
+    const struct bvm_native_authority *natives;
+    uint16_t native_count;
+    uint16_t fuel_ceiling; /* Nonzero ceiling for the sole body. */
+    size_t package_limit;
+    uint32_t *stack;
+    size_t stack_capacity;
+    uint32_t *data;
+    size_t data_capacity;
+    const struct bvm_native_authority **bindings[2];
+    size_t binding_capacity; /* Per bank, not the sum. */
+    uint8_t *scratch;
+    size_t scratch_size;
+    bool sealed;
+};
+
+struct bvm_vm;
+/* Immutable generated provisioning, live for the object's entire lifetime.
+ * The identity prevents a copied generated object from borrowing its storage. */
+struct bvm_vm_provision {
+    struct bvm_vm *object;
+    const struct bvm_vm_config *config;
+    const struct bvm_behavior_image *initial;
+};
+
+/* Caller-allocated, zero-initialized (or generated), noncopyable.
+ * Fields are library-owned. */
+struct bvm_vm {
+    const struct bvm_vm_provision *private_provision;
+    const struct bvm_vm *private_self;
+    const struct bvm_vm_config *private_config;
+    struct bvm_verified_package private_views[2];
+    struct bvm_package_instance private_instance;
+    struct bvm_behavior_image private_image;
+    bool private_input_pending;
+    unsigned int private_bank;
+};
+
+struct bvm_vm_load_result {
+    enum bvm_status status;
+    /* A verifier rejection reason only when status is BVM_ERR_ADMISSION. */
+    enum bvm_package_admission admission;
+};
+
+/* Caller serializes all operations. Reentry from a native returns BUSY.
+ * Config and native descriptors must remain live and unchanged until deinit.
+ * The caller provides live, aligned backing with truthful capacities. Backing
+ * is private to this VM (scratch may be reused between serialized loads).
+ * The VM checks that the writable spans are disjoint from each other and
+ * the config, native descriptors and their signatures. Native user objects
+ * are governed by the C bindings. Zero capacity permits NULL. Scratch need not be
+ * preserved, but the configured storage must be available on every load.
+ * A bad initial admission leaves an initialized, empty VM. A sealed VM
+ * requires an initial image. */
+struct bvm_vm_load_result bvm_vm_init(struct bvm_vm *vm, const struct bvm_vm_config *config,
+                                      const struct bvm_behavior_image *initial);
+/* Generated objects only. Same initialization/admission result as bvm_vm_init.
+ * Call deinit before reinitializing. Provisioning survives deinit; runtime
+ * state does not. Caller serializes this call with all other VM operations. */
+struct bvm_vm_load_result bvm_init(struct bvm_vm *vm);
+/* Releases the VM's loan of the active bytes. Does not undo native effects. */
+enum bvm_status bvm_vm_deinit(struct bvm_vm *vm);
+
+/* No copy of the bytes. On success, the caller keeps the used bytes live and
+ * immutable until the next successful load or deinit. The span descriptor is
+ * not retained. The loader rejects overlaps with the current image, VM
+ * backing or native/config descriptors. A failed load leaves the active
+ * image, state, staged input and results alone. Success resets state and
+ * clears staged input and results. */
+struct bvm_vm_load_result bvm_vm_load(struct bvm_vm *vm,
+                                      const struct bvm_behavior_image *candidate);
+
+/* Exactly one u32 is staged on the execution operand stack. The first
+ * successful push invalidates unread results. Wrong/extra pushes preserve
+ * everything (INPUT_TYPE / INPUT_COUNT). Empty and busy VMs reject pushes.
+ * The other typed pushes exist to diagnose mismatches, not to admit new types. */
+enum bvm_status bvm_vm_push_bool(struct bvm_vm *vm, bool value);
+enum bvm_status bvm_vm_push_i32(struct bvm_vm *vm, int32_t value);
+enum bvm_status bvm_vm_push_u32(struct bvm_vm *vm, uint32_t value);
+/* No selector. Missing input reports INPUT_COUNT without executing.
+ * Only actual thread-context calls are accepted. Rejected context preserves
+ * input; actual execution consumes it even on fault, which publishes no
+ * results. No rollback of data or native side effects. */
+enum bvm_status bvm_vm_run(struct bvm_vm *vm, enum bvm_call_context context);
+
+/* Incorrect typed pops and NULL outputs do not consume results or input.
+ * Unchecked caller precondition: outputs are disjoint from VM-owned memory,
+ * config/native descriptors and package bytes. */
+enum bvm_status bvm_vm_pop_bool(struct bvm_vm *vm, bool *value);
+enum bvm_status bvm_vm_pop_i32(struct bvm_vm *vm, int32_t *value);
+enum bvm_status bvm_vm_pop_u32(struct bvm_vm *vm, uint32_t *value);
+
+#endif
