@@ -173,7 +173,7 @@ def read_machine(path, tier="builtins", *, trait_path=None, behavior_source=None
 
 
 def machine_resources(machine):
-    """Report host provisioning independently of deferred target C generation."""
+    """Report host provisioning independently of target qualification."""
     data = {
         "name": machine.name, "sealed": machine.sealed, "trait": machine.trait_name,
         "interface_id": machine.manifest.interface_id,
@@ -205,12 +205,12 @@ def build_vm(source, output_dir, *, declarations=None, tier="builtins",
              trait_path=None, behavior_source=None):
     machine = read_machine(source, tier, trait_path=trait_path,
                            behavior_source=behavior_source)
-    if machine.sleep is not None:
-        raise Diagnostic("msleep machine C emission is deferred to checkpoint #4D "
-                         "trusted Zephyr provisioning; no output generated")
     declarations = _declaration_include(declarations)
-    _, native_source = generate_c(machine.manifest, declarations, machine=True)
     prefix = f"bvm_machine_{machine.name}"
+    users = ({machine.sleep.sleep_native_id: f"(void *)&{prefix}_msleep"}
+             if machine.sleep else {})
+    _, native_source = generate_c(machine.manifest, declarations, machine=True,
+                                  machine_users=users)
     object_symbol = machine_symbol(machine.name)
     # All helpers/arrays have internal linkage; each machine gets its own TU.
     header = f"""#ifndef {prefix.upper()}_H
@@ -221,6 +221,17 @@ extern struct bvm_vm {object_symbol};
 #endif
 """
     lines = [f'#include "{prefix}.h"', f'#include "{declarations}"']
+    if machine.sleep:
+        sleep = machine.sleep
+        header = header.replace('#include "bvm_vm.h"', '#include "bvm_zephyr.h"')
+        header = header.replace("/* Call deinit", f"""struct bvm_vm_load_result {prefix}_init(const struct bvm_zephyr_policy *policy);
+enum bvm_status {prefix}_run(void);
+/* Call deinit""")
+        lines.extend((
+            '#include "bvm_zephyr.h"',
+            f"static const struct bvm_msleep_config {prefix}_msleep = "
+            f"{{UINT32_C({sleep.sleep_native_id}), UINT32_C({sleep.max_call_ms}), "
+            f"UINT32_C({sleep.max_invocation_ms})}};"))
     if any(row.library == "std" for row in machine.manifest.natives):
         lines.append('#include "bvm_std.h"')
     lines.append(native_source)
@@ -237,6 +248,7 @@ extern struct bvm_vm {object_symbol};
             lines.append(f"static {typ} {prefix}_{name}[{size}];")
     lines.append(f"static const uint8_t {prefix}_types[] = {{BVM_LITERAL_U32, BVM_LITERAL_U32}};")
     l = machine.limits
+    sleep_field = f",\n    .msleep = &{prefix}_msleep" if machine.sleep else ""
     lines.append(f"""static const struct bvm_vm_config {prefix}_config = {{
     .interface_id = UINT32_C({machine.manifest.interface_id}),
     .signature = {{1, 1, {prefix}_types}},
@@ -249,7 +261,7 @@ extern struct bvm_vm {object_symbol};
     .bindings = {{{pointers["bindings0"]}, {pointers["bindings1"]}}},
     .binding_capacity = {l[":binding-slots"]},
     .scratch = {pointers["scratch"]}, .scratch_size = {l[":scratch-bytes"]},
-    .sealed = {"true" if machine.sealed else "false"}
+    .sealed = {"true" if machine.sealed else "false"}{sleep_field}
 }};""")
     initial = "NULL"
     if machine.preload is not None:
@@ -258,7 +270,46 @@ extern struct bvm_vm {object_symbol};
                       f"static const struct bvm_behavior_image {prefix}_image = "
                       f"{{{prefix}_package, sizeof({prefix}_package)}};"))
         initial = f"&{prefix}_image"
-    lines.append(f"""static const struct bvm_vm_provision {prefix}_provision = {{
+    if machine.sleep:
+        lines.append(f"""struct bvm_vm {object_symbol};
+static const struct bvm_zephyr_policy *{prefix}_policy;
+/* Same-thread reentry guard for the dedicated entry points. Policy hooks run
+ * before the core marks the VM busy, so a hook that re-enters init or run must
+ * still observe BUSY. Callers serialize; this is not a cross-thread lock. */
+static bool {prefix}_entered;
+struct bvm_vm_load_result {prefix}_init(const struct bvm_zephyr_policy *policy)
+{{
+    if ({prefix}_entered) {{
+        return (struct bvm_vm_load_result){{BVM_ERR_BUSY, BVM_PACKAGE_ACCEPT}};
+    }}
+    {prefix}_entered = true;
+    const struct bvm_vm_load_result result = bvm_zephyr_init(
+        &{object_symbol}, &{prefix}_config, {initial}, policy);
+    if (result.status == BVM_OK || result.status == BVM_ERR_ADMISSION) {{
+        {prefix}_policy = policy;
+    }}
+    {prefix}_entered = false;
+    return result;
+}}
+enum bvm_status {prefix}_run(void)
+{{
+    if ({prefix}_entered) {{
+        return BVM_ERR_BUSY;
+    }}
+    /* Deinit releases the policy loan as well as the VM configuration.
+     * Check lifecycle before even evaluating the possibly expired pointer. */
+    if ({object_symbol}.private_self != &{object_symbol} ||
+        {object_symbol}.private_config != &{prefix}_config) {{
+        return BVM_ERR_ARGUMENT;
+    }}
+    {prefix}_entered = true;
+    const enum bvm_status status = bvm_zephyr_run(&{object_symbol}, {prefix}_policy);
+    {prefix}_entered = false;
+    return status;
+}}
+""")
+    else:
+        lines.append(f"""static const struct bvm_vm_provision {prefix}_provision = {{
     &{object_symbol}, &{prefix}_config, {initial}
 }};
 struct bvm_vm {object_symbol} = {{.private_provision = &{prefix}_provision}};

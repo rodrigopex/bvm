@@ -462,7 +462,7 @@ def _c_literal_types(types: tuple[Scalar, ...]) -> str:
 
 
 def generate_c(manifest: Manifest, declarations: str, *, embedded=None,
-               linked=None, machine=False) -> tuple[str, str]:
+               linked=None, machine=False, machine_users=None) -> tuple[str, str]:
     """Return generated header/source with compile-time exact pointer checks."""
     external_declarations = "" if embedded is not None else """\
 extern const struct bvm_entry_authority bvm_manifest_entries[BVM_MANIFEST_ENTRY_COUNT];
@@ -591,7 +591,9 @@ bool bvm_manifest_bind_natives(struct bvm_native_authority *bvm_manifest_out,
             f"{{{len(native.args)}u, {int(native.result is not None)}u, "
             f"{typelist if types else 'NULL'}}}, {call}")
     if machine:
-        rows = "\n".join(f"    {{{row}, NULL}}," for row in native_rows_code)
+        users = machine_users or {}
+        rows = "\n".join(f"    {{{row}, {users.get(desc.native.id, 'NULL')}}},"
+                         for row, desc in zip(native_rows_code, native_rows))
         registry = (f"static const struct bvm_native_authority bvm_manifest_natives[] = {{\n"
                     f"{rows}\n}};\n" if native_rows else "")
         return "", "\n".join(native_prelude) + "\n" + registry

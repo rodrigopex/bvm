@@ -222,10 +222,13 @@ class SleepFrontendTests(unittest.TestCase):
         build_trait(self.source, output, trait_path=self.trait)
         report = json.loads((output / "resources.json").read_text())
         self.assertEqual(report["msleep"]["reservation_ms"], 2000)
-        with self.assertRaisesRegex(ValueError, "deferred to checkpoint #4D"):
-            build_vm(self.machine, self.root / "no_c", trait_path=self.trait,
-                     behavior_source=self.source)
-        self.assertFalse((self.root / "no_c").exists())
+        build_vm(self.machine, self.root / "generated", declarations="api.h",
+                 trait_path=self.trait, behavior_source=self.source)
+        generated = (self.root / "generated/bvm_machine_demo.c").read_text()
+        self.assertIn(".msleep = &bvm_machine_demo_msleep", generated)
+        self.assertIn("(void *)&bvm_machine_demo_msleep", generated)
+        self.assertIn("bvm_zephyr_init(", generated)
+        self.assertNotIn("private_provision", generated)
         with self.assertRaisesRegex(ValueError, "policy.lizp:3:.*reservation exceeds"):
             self.compile("(z.msleep 1) (z.msleep 1) (z.msleep 1) (z.msleep 1) n")
 

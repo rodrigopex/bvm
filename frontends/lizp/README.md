@@ -1,5 +1,23 @@
 # Lizp production scalar frontend
 
+## Optional fixed-machine msleep
+
+The explicitly opted-in `zephyr.msleep` trait/package-v2 path now emits machine C.
+It sets the dedicated immutable `.msleep` config and the reviewed descriptor's
+`.user` to that exact object. Unlike v1 generated machines, use the dedicated
+`bvm_machine_NAME_init(policy)` and `bvm_machine_NAME_run()` entry points: generic
+`bvm_init` provisioning is deliberately unavailable for these machines.
+The required application policy qualifies the pinned target/configuration and
+every co-exposed native sequence, and authorizes only a narrow sleep-eligible
+application-owned calling path. Imports and a supplied context enum do not
+authorize sleeping. There is no permissive target qualification default.
+
+See [the sample and qualification checklist](../../samples/zephyr/msleep/README.md).
+The actual CLI, generated C and independent verifier are host-stub tested;
+real Zephyr/QEMU execution and timeout qualification remain blocked on an
+attached pinned workspace. Default package-v1 emission and admission are
+unchanged. This is not a general blocking-native API.
+
 The frontend reads syntax with half-open source spans, expands built-in,
 template, or restricted programmable macros, lowers the Phase 3B scalar
 subset to typed stack IR, and emits the frozen package-v1 format. It does not

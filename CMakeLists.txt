@@ -59,6 +59,79 @@ if(BUILD_TESTING)
     target_compile_options(bvm_msleep_test PRIVATE
         ${bvm_strict_prototype_flags} ${bvm_sanitizer_flags})
     add_test(NAME msleep_admission COMMAND bvm_msleep_test)
+    set(msleep_generated "${PROJECT_BINARY_DIR}/msleep-cli")
+    set(BVM_ROOT "${PROJECT_SOURCE_DIR}")
+    include(cmake/bvm_lizpc_depends.cmake)
+    # generated: preloaded; empty: no preload; admission: corrupted preload;
+    # wide: preloaded with L=INT32_MAX, B=UINT32_MAX and its own package.
+    set(msleep_variants generated empty admission wide)
+    set(msleep_outputs
+        "${msleep_generated}/package/package.bvmp"
+        "${msleep_generated}/wide/package/package.bvmp"
+        "${msleep_generated}/admission/qualified_main.c")
+    foreach(variant IN LISTS msleep_variants)
+        list(APPEND msleep_outputs
+            "${msleep_generated}/${variant}/bvm_machine_sleeper.c"
+            "${msleep_generated}/${variant}/bvm_machine_sleeper.h")
+    endforeach()
+    add_custom_command(
+        OUTPUT ${msleep_outputs}
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_msleep_cli.py"
+                "${msleep_generated}"
+        DEPENDS tests/test_msleep_cli.py ${BVM_LIZPC_DEPENDS}
+                samples/zephyr/msleep/policy.lizp samples/zephyr/msleep/sleepy.lizp
+                samples/zephyr/msleep/machine.lizp samples/zephyr/msleep/main.c
+        VERBATIM)
+    add_custom_target(bvm_msleep_artifacts DEPENDS ${msleep_outputs})
+    # The parity test writes its own tree, never the compiled fixtures above.
+    add_test(NAME msleep_cli_parity COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_msleep_cli.py"
+        "${PROJECT_BINARY_DIR}/msleep-cli-parity")
+    foreach(variant IN LISTS msleep_variants)
+        set(target bvm_zephyr_msleep_${variant}_test)
+        set(machine "${msleep_generated}/${variant}/bvm_machine_sleeper.c")
+        set(package "${msleep_generated}/package/package.bvmp")
+        if(variant STREQUAL "wide")
+            set(package "${msleep_generated}/wide/package/package.bvmp")
+        endif()
+        add_executable(${target} tests/test_zephyr_msleep.c
+            libraries/zephyr/bvm_zephyr.c "${machine}")
+        # The harness includes generated C to inspect private immutable provisioning.
+        set_source_files_properties("${machine}" PROPERTIES HEADER_FILE_ONLY TRUE)
+        string(TOUPPER "${variant}" variant_macro)
+        target_compile_definitions(${target} PRIVATE TEST_${variant_macro})
+        target_include_directories(${target} PRIVATE
+            "${msleep_generated}/${variant}" samples/zephyr/msleep
+            tests/zephyr_stub libraries/zephyr)
+        target_link_libraries(${target} PRIVATE bvm)
+        add_dependencies(${target} bvm_msleep_artifacts)
+        target_compile_options(${target} PRIVATE
+            ${bvm_strict_prototype_flags} ${bvm_sanitizer_flags})
+        add_test(NAME msleep_${variant}_stub COMMAND ${target} "${package}")
+        if(BVM_SANITIZERS)
+            set_tests_properties(msleep_${variant}_stub PROPERTIES
+                ENVIRONMENT "ASAN_OPTIONS=detect_stack_use_after_return=1")
+        endif()
+    endforeach()
+    # fail_closed: the shipped sample. qualified_admission: a build-tree copy
+    # whose qualify returns true, linked to the corrupted preload.
+    foreach(sample_variant fail_closed qualified_admission)
+        set(target bvm_zephyr_msleep_sample_${sample_variant}_test)
+        set(machine_dir "${msleep_generated}/generated")
+        if(sample_variant STREQUAL "qualified_admission")
+            set(machine_dir "${msleep_generated}/admission")
+        endif()
+        add_executable(${target} tests/test_zephyr_sample.c libraries/zephyr/bvm_zephyr.c)
+        string(TOUPPER "${sample_variant}" variant_macro)
+        target_compile_definitions(${target} PRIVATE TEST_SAMPLE_${variant_macro})
+        target_link_libraries(${target} PRIVATE bvm)
+        add_dependencies(${target} bvm_msleep_artifacts)
+        target_include_directories(${target} PRIVATE
+            "${machine_dir}" samples/zephyr/msleep tests/zephyr_stub libraries/zephyr)
+        target_compile_options(${target} PRIVATE
+            ${bvm_strict_prototype_flags} ${bvm_sanitizer_flags})
+        add_test(NAME msleep_sample_${sample_variant} COMMAND ${target})
+    endforeach()
     add_executable(bvm_admission_adapter tests/admission_adapter.c)
     target_link_libraries(bvm_admission_adapter PRIVATE bvm)
     add_executable(bvm_host_proof_runner tests/host_proof/runner.c)
