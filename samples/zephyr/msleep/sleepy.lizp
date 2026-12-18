@@ -1,0 +1,7 @@
+(vm-trait sleepy :id 9200 :input u32 :result u32
+  :libraries (zephyr)
+  :msleep (:id 1514995713 :max-call-ms 1000 :max-invocation-ms 3000)
+  (defnative app.duration :id 1 :args (u32) :returns i32
+    :c-function app_duration :effects nonblocking :binding adapter)
+  (defnative app.remaining :id 2 :args (i32) :returns void
+    :c-function app_remaining :effects nonblocking :binding adapter))
