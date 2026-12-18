@@ -40,6 +40,20 @@ replacement gates in Phase 7.
 
 ### MVP authoring simplification
 
+Native-library follow-up checkpoint 3 is a **documentation-only decision
+draft**, not a new phase closure: see the
+[`zephyr` admission and format-binding proposal](spec/zephyr-effects-proposal.md).
+The proposed public namespace is `zephyr`, superseding older design examples
+named `kernel`; no automatic alias or shipped library is implied. Scalar `std`
+is unchanged. Direct `msleep` is the user-selected API under explicit
+trait/firmware authority; its smallest versioned opt-in contract still needs
+concrete specification approval before wrapper work. Recommend a nonfatal
+emitted-call warning about suspending the caller and keeping the VM busy,
+not a compiler ban on authorized opt-in calls. A warning does not change
+package-v1 rejection of blocking imports. Yield and literal printk remain
+conditional on configuration-specific evidence and review. Caller-owned
+timing remains an application alternative.
+
 The first authoring change lets firmware-linked builds omit `entry-abi`
 for a behavior with only a default entry. The compiler derives the
 signature and fuel bound, using entry ID `0` and thread context. Named
@@ -663,7 +677,7 @@ Phase 7 uses the bounded, nonblocking subset. It does not depend on the static b
 Deferred beyond the first useful release.
 
 - Build state-machine macro library from tested patterns, group transitions per event, explicit state initialization/error policy. Boolean tree library may follow; RUNNING/resumption separate design, not implicitly provided.
-- Define bounded `dotimes` runtime lowering vs explicit `unroll`; preserve static iteration/cost analysis and fuel, test nested loops and limits. Add `kernel.sleep`, `kernel.yield`, `kernel.uptime` against Zephyr's contracts; no generic OS layer. Add `zbus.wait-msg` on typed observers, homogeneous first and heterogeneous only after narrowing semantics. Define wait outputs, lifetimes and finite timeout/cancel behavior.
+- Define bounded `dotimes` runtime lowering vs explicit `unroll`; preserve static iteration/cost analysis and fuel, test nested loops and limits. Review the [`zephyr` native effects proposal](spec/zephyr-effects-proposal.md) before adding the selected direct `zephyr.msleep` with explicit versioned opt-in and advisory warning, or conditional `zephyr.yield` and `zephyr.printk`; no generic OS layer. Add `zbus.wait-msg` on typed observers, homogeneous first and heterogeneous only after narrowing semantics. Define wait outputs, lifetimes and finite timeout/cancel behavior.
 - Optional dedicated thread adapter or caller's existing thread; no VM scheduler/continuations. Explicit priorities, C stack, queue capacity. Reject blocking native call in inline/workqueue profile. Test sleep, wait, timeout, cancellation, concurrent policy/monitor subscriptions, busy behavior and error status.
 - Extend the replacement tests for an active native wait, cooperative cancellation, borrowed-input lifetime and activation after return to idle. Do not force termination of a running native call.
 

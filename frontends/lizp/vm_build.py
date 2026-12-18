@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+from tools.bvm_package import SleepContract
 
 from .macros import head
 from .native_build import (
@@ -85,6 +86,7 @@ class Machine:
     preload: object
     warnings: tuple
     trait_name: str | None = None
+    sleep: SleepContract | None = None
 
 
 def _form(span, name, *items):
@@ -105,7 +107,7 @@ def read_machine(path, tier="builtins", *, trait_path=None, behavior_source=None
             continue
         key = _symbol(item, "a VM option")
         if key not in {*LIMITS, ":sealed",
-                       ":implements", ":preload"} or key in fields:
+                       ":implements", ":preload", ":allow-msleep"} or key in fields:
             raise Diagnostic(f"unknown or duplicate VM option: {key}", item.span)
         if index + 1 == len(items):
             raise Diagnostic(f"missing value for {key}", item.span)
@@ -123,6 +125,15 @@ def read_machine(path, tier="builtins", *, trait_path=None, behavior_source=None
     if children:
         raise Diagnostic("trait-backed VM inherits its contract and natives; "
                          "use :preload instead of inline declarations", vm.span)
+    allow_msleep = False
+    if ":allow-msleep" in fields:
+        value = fields[":allow-msleep"]
+        if not isinstance(value, Literal) or type(value.value) is not bool:
+            raise Diagnostic(":allow-msleep requires t or nil", value.span)
+        allow_msleep = value.value
+    if allow_msleep != (trait.sleep is not None):
+        raise Diagnostic("msleep-enabled trait requires :allow-msleep t; "
+                         "opt-in without that trait is forbidden", vm.span)
     sealed = False
     if ":sealed" in fields:
         value = fields[":sealed"]
@@ -158,13 +169,45 @@ def read_machine(path, tier="builtins", *, trait_path=None, behavior_source=None
         if limits[key] < inferred.get(key, 0):
             raise Diagnostic(f"{key} does not fit preload requirement {inferred[key]}", vm.span)
     return Machine(name, manifest, limits, sealed, preload, warnings,
-                   trait.name if trait else None)
+                   trait.name if trait else None, trait.sleep)
+
+
+def machine_resources(machine):
+    """Report host provisioning independently of deferred target C generation."""
+    data = {
+        "name": machine.name, "sealed": machine.sealed, "trait": machine.trait_name,
+        "interface_id": machine.manifest.interface_id,
+        "signature": {"input": ["type.u32"], "result": ["type.u32"]},
+        "native_count": len(machine.manifest.natives),
+        "natives": [
+            {"id": row.native.id,
+             "args": [arg.value for arg in row.native.args],
+             "result": row.native.result.value if row.native.result else None,
+             "effects": row.native.effects.name.lower()}
+            for row in sorted(machine.manifest.natives, key=lambda row: row.native.id)],
+        "capacities": machine.limits,
+        "preload_requirements": _requirements(machine.preload) if machine.preload else None,
+    }
+    if machine.sleep is not None:
+        data["msleep"] = {
+            "sleep_native_id": machine.sleep.sleep_native_id,
+            "max_call_ms": machine.sleep.max_call_ms,
+            "max_invocation_ms": machine.sleep.max_invocation_ms,
+        }
+        if machine.preload is not None:
+            data["msleep"].update(
+                sleep_calls=machine.preload.report.sleep_calls,
+                reservation_ms=machine.preload.report.sleep_reservation_ms)
+    return data
 
 
 def build_vm(source, output_dir, *, declarations=None, tier="builtins",
              trait_path=None, behavior_source=None):
     machine = read_machine(source, tier, trait_path=trait_path,
                            behavior_source=behavior_source)
+    if machine.sleep is not None:
+        raise Diagnostic("msleep machine C emission is deferred to checkpoint #4D "
+                         "trusted Zephyr provisioning; no output generated")
     declarations = _declaration_include(declarations)
     _, native_source = generate_c(machine.manifest, declarations, machine=True)
     prefix = f"bvm_machine_{machine.name}"
@@ -225,19 +268,5 @@ struct bvm_vm {object_symbol} = {{.private_provision = &{prefix}_provision}};
     (output / f"{prefix}.h").write_text(header, encoding="ascii")
     (output / f"{prefix}.c").write_text("\n".join(lines), encoding="ascii")
     (output / "vm_resources.json").write_text(
-        json.dumps({"name": machine.name, "sealed": machine.sealed,
-                    "trait": machine.trait_name,
-                    "interface_id": machine.manifest.interface_id,
-                    "signature": {"input": ["type.u32"], "result": ["type.u32"]},
-                    "native_count": len(machine.manifest.natives),
-                    "natives": [
-                        {"id": row.native.id,
-                         "args": [arg.value for arg in row.native.args],
-                         "result": row.native.result.value if row.native.result else None,
-                         "effects": row.native.effects.name.lower()}
-                        for row in sorted(machine.manifest.natives, key=lambda row: row.native.id)],
-                    "capacities": machine.limits,
-                    "preload_requirements": _requirements(machine.preload)
-                    if machine.preload else None},
-                   indent=2, sort_keys=True) + "\n", encoding="ascii")
+        json.dumps(machine_resources(machine), indent=2, sort_keys=True) + "\n", encoding="ascii")
     return machine.warnings

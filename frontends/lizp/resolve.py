@@ -25,6 +25,7 @@ class FixtureInterface:
     behavior: str
     id: int
     entries: tuple[EntryBinding, ...]
+    sleep_native: Native | None = None
 
 
 ARITHMETIC = {"+": "add", "-": "sub", "*": "mul", "/": "div"}

@@ -297,7 +297,7 @@ class Expander:
         raise Diagnostic(f"unsupported built-in macro {head(n)}", sp)
 
     def _invoke(self, name, form_items, call_span, allowance):
-        required, rest, body, _ = self.macros[name]
+        required, rest, body, definition = self.macros[name]
         arg_count=len(form_items)-1
         try:
             if arg_count<len(required) or (rest is None and arg_count!=len(required)):
@@ -313,13 +313,42 @@ class Expander:
                 if head(body) != "quasiquote": raise Diagnostic("computed-template: expected quasiquote",body.span)
                 ast_cap=min(allowance.remaining,self.limits.ast_nodes-self.nodes)
                 quote_allowance=_NodeAllowance(ast_cap)
-                return self._quote(body.items[1],env,depth=0,placement=quote_allowance)
-            return self._eval(body,env,0)
+                result = self._quote(body.items[1],env,depth=0,placement=quote_allowance)
+            else:
+                result = self._eval(body,env,0)
+            return self._attribute_generated(result, definition, call_span)
         except Diagnostic as exc:
             traced = exc.in_expansion(self.trace, fallback=body.span)
             if traced is exc:
                 raise
             raise traced from exc
+
+    @staticmethod
+    def _attribute_generated(result, definition, call_span):
+        """Mark template-created syntax, without relocating retained arguments.
+
+        Keep physical template spans and expansion traces for existing errors.
+        Emitted-call diagnostics can select the invocation of generated syntax
+        independently. An iterative traversal adds no Python recursion depth.
+        """
+        origin = call_span.call_origin or call_span
+        mapped, pending = {}, [(result, False)]
+        while pending:
+            node, visited = pending.pop()
+            if not visited and isinstance(node, ListNode):
+                pending.append((node, True))
+                pending.extend((child, False) for child in reversed(node.items))
+                continue
+            span = node.span
+            if (span.source == definition.source and
+                    definition.start <= span.start and span.end <= definition.end):
+                span = replace(span, call_origin=origin)
+            if isinstance(node, ListNode):
+                items = tuple(mapped[id(child)] for child in node.items)
+                mapped[id(node)] = replace(node, items=items, span=span)
+            else:
+                mapped[id(node)] = node if span is node.span else replace(node, span=span)
+        return mapped[id(result)]
 
     def _quote(self, n, env, in_list=False, depth=0, evaluator=None, placement=None):
         op=head(n) if isinstance(n,ListNode) else None

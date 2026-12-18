@@ -404,7 +404,7 @@ def parse_binding_forms(text, forms, *, infer_default=False, infer_native_ids=Fa
 
 
 def _source_signatures(manifest: Manifest, source: str, tier: str,
-                       source_name: str = "source.lizp", *, forms=None):
+                       source_name: str = "source.lizp", *, forms=None, sleep_native=None):
     exports = tuple(d.native for d in manifest.natives
                     if not d.native.name.startswith("lizp.scalar."))
     intrinsics = tuple(d.native for d in manifest.natives
@@ -412,7 +412,7 @@ def _source_signatures(manifest: Manifest, source: str, tier: str,
     interface = FixtureInterface(
         manifest.behavior, manifest.interface_id,
         tuple(EntryBinding(e.name, e.id, e.profile) for e in manifest.entries)
-        or (EntryBinding(None, 0, Profile.THREAD),))
+        or (EntryBinding(None, 0, Profile.THREAD),), sleep_native)
     try:
         lower = lower_sources if forms is None else lower_forms
         lowered = lower({source_name: source if forms is None else forms},
@@ -763,6 +763,14 @@ def _report_json(compiled) -> bytes:
         "stack_cells": report.stack_cells,
         "verifier_scratch_bytes": report.verifier_scratch_bytes,
     }
+    if report.sleep is not None:
+        data["msleep"] = {
+            "sleep_native_id": report.sleep.sleep_native_id,
+            "max_call_ms": report.sleep.max_call_ms,
+            "max_invocation_ms": report.sleep.max_invocation_ms,
+            "sleep_calls": report.sleep_calls,
+            "reservation_ms": report.sleep_reservation_ms,
+        }
     return (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tools.bvm_package import SleepContract, validate_sleep_contract
 
 from .macros import head
 from .native_build import (
@@ -19,6 +20,7 @@ from .vm_build import _form
 class Trait:
     name: str
     manifest: Manifest
+    sleep: SleepContract | None = None
 
 
 def _name(node, label):
@@ -60,7 +62,7 @@ def read_trait(path):
         raise Diagnostic("expected exactly one (vm-trait NAME ...) declaration", forms[1].span)
     form = forms[0]
     name = _name(form.items[1], "trait name")
-    fields, natives = _options(form.items[2:], {":id", ":input", ":result", ":libraries"},
+    fields, natives = _options(form.items[2:], {":id", ":input", ":result", ":libraries", ":msleep"},
                                {":id", ":input", ":result"}, form)
     _uint(fields[":id"], 0xFFFFFFFF, "interface ID", 1)
     for key in (":input", ":result"):
@@ -89,6 +91,7 @@ def read_trait(path):
         manifest, _ = parse_binding_forms(text, (*contract, *natives, behavior))
     except ManifestError as exc:
         raise Diagnostic(str(exc), form.span) from exc
+    selected = set()
     if ":libraries" in fields:
         selection = fields[":libraries"]
         if not isinstance(selection, ListNode):
@@ -97,7 +100,6 @@ def read_trait(path):
         ids = {row.native.id for row in combined}
         names = {row.native.name for row in combined}
         roots = {name.partition(".")[0] for name in names}
-        selected = set()
         for item in selection.items:
             library = _name(item, "library name")
             if library not in LIBRARIES or library in selected:
@@ -120,7 +122,26 @@ def read_trait(path):
             raise Diagnostic("package mode supports at most 65535 native declarations",
                              selection.span)
         manifest = replace(manifest, natives=tuple(combined))
-    return Trait(name, manifest)
+    if ("zephyr" in selected) != (":msleep" in fields):
+        raise Diagnostic(":libraries (zephyr) and :msleep must occur together", form.span)
+    sleep = None
+    if ":msleep" in fields:
+        node = fields[":msleep"]
+        if not isinstance(node, ListNode):
+            raise Diagnostic(":msleep requires a complete option tuple", node.span)
+        options, children = _options(node.items, {":id", ":max-call-ms", ":max-invocation-ms"},
+                                     {":id", ":max-call-ms", ":max-invocation-ms"}, form)
+        if children:
+            raise Diagnostic(":msleep permits only its three options", node.span)
+        sleep = SleepContract(
+            _uint(options[":id"], 0xFFFFFFFF, "msleep native ID", 1),
+            _uint(options[":max-call-ms"], 0x7FFFFFFF, "max-call-ms", 1),
+            _uint(options[":max-invocation-ms"], 0xFFFFFFFF, "max-invocation-ms", 1))
+        try:
+            validate_sleep_contract(sleep)
+        except ValueError as exc:
+            raise Diagnostic(str(exc), node.span) from exc
+    return Trait(name, manifest, sleep)
 
 
 def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"):
@@ -138,8 +159,13 @@ def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"
         name = _name(form.items[1], "behavior name")
         if name in behaviors:
             raise Diagnostic(f"duplicate behavior name: {name}", form.items[1].span)
-        fields, body = _options(form.items[2:], {":requires", ":input"},
+        fields, body = _options(form.items[2:], {":requires", ":input", ":package-version"},
                                 {":requires", ":input"}, form)
+        if ":package-version" in fields:
+            version = fields[":package-version"]
+            if (not isinstance(version, Literal) or type(version.value) is not int or
+                    version.value not in (1, 2)):
+                raise Diagnostic(":package-version requires integer literal 1 or 2", version.span)
         _name(fields[":requires"], "required trait")
         _name(fields[":input"], "input binding")
         behaviors[name] = (form, fields, body)
@@ -156,6 +182,9 @@ def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"
     if behavior_name not in behaviors:
         raise Diagnostic(f"unknown behavior: {behavior_name}", location)
     form, fields, body = behaviors[behavior_name]
+    version = fields[":package-version"].value if ":package-version" in fields else 1
+    if version == 2 and trait.sleep is None:
+        raise Diagnostic("package v2 requires an msleep-enabled trait", form.span)
     # Namespace directives are file-wide, but the normal expander registers
     # macros sequentially. Later definitions cannot rewrite an earlier body.
     trailing = tuple(directive for directive in prelude
@@ -168,7 +197,7 @@ def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"
     # Import only namespaces exported by this supplied trait, in this selected
     # behavior's lowering input. No unselected body or declaration enters scope.
     namespaces = sorted({row.native.name.rpartition(".")[0] for row in trait.manifest.natives
-                         if not row.native.name.startswith("lizp.scalar.")})
+                         if row.library is None and not row.native.name.startswith("lizp.scalar.")})
     imports = tuple(_form(fields[":requires"].span, "import",
                           Symbol(ns, fields[":requires"].span)) for ns in namespaces)
     declarations, expressions = [], []
@@ -203,11 +232,13 @@ def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"
     manifest = replace(manifest, entries=(replace(manifest.entries[0], name=entry_name),))
     _, lowered, warnings = _source_signatures(
         manifest, text, tier, source_name=str(source),
-        forms=(*imports, *prelude, behavior, *trailing))
+        forms=(*imports, *prelude, behavior, *trailing),
+        sleep_native=next((row.native for row in manifest.natives if row.library == "zephyr"),
+                          None) if version == 2 else None)
     if (len(lowered.entries) != 1 or lowered.entries[0].args != (Scalar.U32,)
             or lowered.entries[0].result is not Scalar.U32):
         raise ManifestError("behavior requires one u32-to-u32 body")
-    return emit_package(lowered), tuple(warnings)
+    return emit_package(lowered, package_version=version, sleep=trait.sleep), tuple(warnings)
 
 
 def build_trait(source, output_dir, *, trait_path, behavior_name=None, tier="builtins"):

@@ -66,6 +66,17 @@ struct bvm_native_authority {
     void *user;
 };
 
+#define BVM_MSLEEP_NATIVE_ID UINT32_C(0x5a4d0001)
+
+/* Dedicated fixed-machine v2 contract. Immutable and live through deinit.
+ * NULL disables v2. The platform provisioning boundary must additionally
+ * validate the reviewed wrapper identity and kernel/call-site eligibility. */
+struct bvm_msleep_config {
+    uint32_t sleep_native_id;
+    uint32_t max_call_ms;
+    uint32_t max_invocation_ms;
+};
+
 /* Trusted, instance-specific contract. Each list is sorted by strictly
  * increasing ID. A grant authorizes the corresponding binding in natives. */
 struct bvm_package_authority {
