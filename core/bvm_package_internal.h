@@ -55,6 +55,20 @@ void bvm_package_activate_verified(struct bvm_package_instance *instance,
  * everything they reference must stay live through the last use of the view.
  * Other verification span/lifetime rules still apply. */
 bool bvm_package_machine_authority_valid(const struct bvm_package_authority *authority);
+/* Portable structural checks only; never dereferences a descriptor's user.
+ * The trusted platform additionally establishes reviewed function identity. */
+bool bvm_package_msleep_valid(const struct bvm_package_authority *authority,
+                              const struct bvm_msleep_config *msleep);
+/* Opted-in fixed u32 -> u32 THREAD machine. V2 additionally requires ID 1.
+ * V1 keeps its original digest/profile rules even when msleep is configured.
+ * Config is immutable, live and disjoint from mutable verification backing.
+ * NULL preserves the original v1-only verifier. */
+enum bvm_package_admission bvm_package_verify_machine_msleep(
+    struct bvm_verified_package *out, const uint8_t *bytes, size_t size,
+    const struct bvm_package_authority *authority,
+    const struct bvm_package_storage *storage, uint8_t *scratch, size_t scratch_size,
+    uint16_t fuel_ceiling, struct bvm_signature signature,
+    const struct bvm_msleep_config *msleep);
 enum bvm_package_admission bvm_package_verify_machine(
     struct bvm_verified_package *out, const uint8_t *bytes, size_t size,
     const struct bvm_package_authority *authority,
@@ -102,6 +116,7 @@ static inline bool bvm_package_workspace_fits(size_t capacity, uint16_t length,
 
 enum bvm_package_admission bvm_package_verify_code(const struct bvm_verified_package *view,
                                                     uint8_t *scratch, size_t scratch_size,
-                                                    bool thread_only);
+                                                    bool thread_only,
+                                                    const struct bvm_msleep_config *msleep);
 
 #endif

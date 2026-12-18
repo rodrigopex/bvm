@@ -12,6 +12,7 @@ class Span:
     line: int
     column: int
     trace: tuple["Span", ...] = field(default=(), compare=False, repr=False)
+    call_origin: "Span | None" = field(default=None, compare=False, repr=False)
 
     def in_expansion(self, enclosing: tuple["Span", ...]) -> "Span":
         trace = merge_traces(enclosing, self.trace)
@@ -31,21 +32,22 @@ def merge_traces(enclosing: tuple[Span, ...], attached: tuple[Span, ...]) -> tup
 
 
 class Diagnostic(ValueError):
-    def __init__(self, message, span=None, trace=()):
+    def __init__(self, message, span=None, trace=(), *, code=None):
         trace = tuple(trace)
         span = span.in_expansion(trace) if span is not None else None
         self.message, self.span = message, span
+        self.code = code
         self.trace = span.trace if span is not None else trace
         where = f"{span.source}:{span.line}:{span.column}: " if span else ""
         trail = "".join(f"\n  expanded from {x.source}:{x.line}:{x.column}" for x in self.trace)
-        super().__init__(where + message + trail)
+        super().__init__(where + (f"{code}: " if code else "") + message + trail)
 
     def in_expansion(self, enclosing: tuple[Span, ...], fallback: Span | None = None) -> "Diagnostic":
         if self.span is not None:
             span = self.span.in_expansion(enclosing)
-            return self if span is self.span else Diagnostic(self.message, span)
+            return self if span is self.span else Diagnostic(self.message, span, code=self.code)
         trace = merge_traces(enclosing, self.trace)
-        return self if trace == self.trace else Diagnostic(self.message, fallback, trace)
+        return self if trace == self.trace else Diagnostic(self.message, fallback, trace, code=self.code)
 
 
 @dataclass(frozen=True)

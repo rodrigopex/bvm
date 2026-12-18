@@ -153,6 +153,19 @@ Reuse/generalize `lua_zephyr` descriptor idea: C field name, type, offset, size,
 
 ## 6. Zbus-first Zephyr integration
 
+**Design status:** the public Zephyr library namespace proposed by the
+[checkpoint-3 decision draft](spec/zephyr-effects-proposal.md) is `zephyr`,
+not the older `kernel` name. Historical examples below and in §12 retain
+`kernel.sleep`/`k.sleep` spellings to document the earlier language design;
+their proposed equivalents are `zephyr.msleep`/`z.msleep` (with an explicit
+`zephyr as z` import), not compatibility aliases. `yield` keeps its operation
+name; uptime is outside this checkpoint. None of these library exports is
+shipped. Package v1 bars timer waits even in ordinary
+threads. Yield and literal printk require actual configuration-specific
+bounded/nonwaiting evidence before admission; no such certification is
+claimed here. The blocking examples in §§6–7 and §12 describe later contracts,
+not behavior enabled by preloading, sealing or linking firmware.
+
 Zbus port provides namespaced native operations, typed channels and observers exported through manifest/registry (proposed `BVM_ZBUS_EXPORT` or equivalent). Zbus channel/event payload descriptors manual or nanopb-generated. `zbus.pub`, `zbus.read`, `zbus.wait-msg`; wait operates on an observer, may return status/channel/message with type narrowing for heterogeneous channels (initial homogeneous-only subset reasonable). Distinguish Zbus subscriber notification from message subscriber snapshot semantics; use appropriate Zephyr API and verify actual version. Generic OS services use `kernel.sleep`, `kernel.yield`, and `kernel.uptime`; no generic `await` keyword. Exact timeout syntax/default/units and returned data lifetimes TBD. Avoid aliasing public source to hidden native symbol assumptions.
 
 ```lisp
@@ -498,7 +511,7 @@ Lizp should preserve the simplicity of Lisp while maintaining familiarity with c
 - **Concise by choice:** developers can selectively reduce verbosity through namespace exposure and aliasing.
 - **Deterministic by construction:** references, types, and namespaces are resolved at compile time.
 - **Programmable when necessary:** macros and compile-time computation are available but should not obscure configuration.
-- **Capability-based naming:** use names such as `kernel` for service libraries. Their contracts can be specific to Zephyr without naming the platform in every call.
+- **Platform-explicit service naming:** the current proposal uses `zephyr` for Zephyr services, superseding the historical `kernel` examples retained in this section. This is a proposed library, not a generic OS abstraction or an admission exemption.
 - **Lisp-inspired:** whenever possible, preserve compatibility with conventional Lisp lexical syntax and existing editor tooling.
 
 ### 12.2 Unified reference syntax
@@ -740,19 +753,31 @@ The host compiler evaluates constant expressions without BVM execution or dedica
 
 Macros remain available for reuse and compile-time programming. Prefer explicit declarations when they make configuration easier to read.
 
-### 12.7 Kernel library on Zephyr
+### 12.7 Zephyr library proposal (historically named kernel)
 
-Generic operating system services use `kernel`, not `zephyr`. For example, `(kernel.sleep 1000)`, `(kernel.yield)`, and `(kernel.uptime)` are available after `(import kernel)`. A file can instead use an alias such as `k`, or expose the namespace with `(use kernel)`.
+The current proposed public name is `zephyr`; the former decision to use
+`kernel` is superseded. Proposed direct calls use `(import zephyr as z)`,
+`(z.msleep 1000)` and `(z.yield)`. No library selection/import currently enables
+these operations. See the [admission decision draft](spec/zephyr-effects-proposal.md)
+for the selected direct `msleep` API with trait/firmware authority, its required
+concrete versioned opt-in and recommended advisory caller-suspension/VM-busy
+warning, plus the recommended trait-owned literal printk bindings. Historical
+`kernel`/`k` examples in the
+namespace tables and combined example below illustrate source scoping only;
+they do not define a second library or an automatic migration alias.
 
-The library exposes selected Zephyr services for timing and delays, scheduling, synchronization, and uptime. Define units, return types, and execution-context constraints against the underlying Zephyr APIs rather than a cross-RTOS abstraction:
+The scoped proposal covers these operations, with units, results and admission
+constraints defined against Zephyr rather than a cross-RTOS abstraction:
 
 | Lizp operation | Zephyr implementation |
 |---|---|
-| `kernel.sleep` | `k_msleep()` |
-| `kernel.yield` | `k_yield()` |
-| `kernel.uptime` | `k_uptime_get()` |
+| `zephyr.msleep` | `k_msleep()`; barred in package v1 |
+| `zephyr.yield` | `k_yield()`; conditional, not certified |
+| `zephyr.printk` | Fixed literal/typed binding; backend conditional, not certified |
 
-The `kernel` library is optional and external to the BVM core. Zephyr provides the scheduler and OS services; BVM does not implement its own, and `kernel` is not a portability layer.
+The proposed `zephyr` library is optional and external to the BVM core.
+Zephyr provides the scheduler and OS services; BVM does not implement its own.
+Uptime and synchronization are not approved by this scoped proposal.
 
 ### 12.8 Combined configuration and behavior example
 

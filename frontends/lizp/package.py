@@ -1,4 +1,4 @@
-"""Deterministic emitter for the frozen BVM package-v1 layout."""
+"""Deterministic v1 emitter and explicitly opted-in fixed-machine v2 emission."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from tools import bvm_asm, bvm_package
 
 from .ir import Behavior, Cell, Effects, Entry, Instruction, Native, Op, Profile, Scalar, Slot
+from .reader import Diagnostic
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,9 @@ class ResourceReport:
     persistent_cells: int
     private_cells: int
     entries: tuple[EntryReport, ...]
+    sleep: bvm_package.SleepContract | None = None
+    sleep_calls: int = 0
+    sleep_reservation_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -140,10 +144,17 @@ def _entry_code(instructions: tuple[Instruction, ...], imports: dict[int, int],
     return bytes(result)
 
 
-def emit_package(behavior: Behavior) -> CompiledPackage:
-    """Emit deterministic package-v1 bytes and an exact resource report."""
+def emit_package(behavior: Behavior, *, package_version: int = 1,
+                 sleep: bvm_package.SleepContract | None = None) -> CompiledPackage:
+    """Emit deterministic bytes and resources; v1 remains the unchanged default."""
     if type(behavior) is not Behavior:
         raise TypeError("behavior must be an ir.Behavior")
+    if type(package_version) is not int or package_version not in (1, 2):
+        raise ValueError("unsupported package version")
+    if package_version == 2:
+        bvm_package.validate_sleep_contract(sleep)
+        if len(behavior.entries) != 1:
+            raise ValueError("v2 requires one fixed entry")
     interface_id = _uint(behavior.interface_id, 32, "interface ID", minimum=1)
     if type(behavior.entries) is not tuple or not behavior.entries:
         raise ValueError("behavior must have at least one entry")
@@ -203,21 +214,33 @@ def emit_package(behavior: Behavior) -> CompiledPackage:
     fingerprint_entries = tuple(
         bvm_package.EntryContract(e.id, p, s, 0xFFFF) for e, s, p in contracts)
     fingerprint = bvm_package.interface_fingerprint(
-        interface_id, fingerprint_entries, tuple(native_contracts))
+        interface_id, fingerprint_entries, tuple(native_contracts),
+        package_version=package_version, sleep=sleep)
     slot_types = tuple(t for t, _ in slots)
     reports = []
     scratch_requirements = []
+    sleep_calls = 0
     for (entry, signature, profile), code in zip(contracts, codes):
         try:
             resources = bvm_package.analyze_code_resources(
-                code, slot_types, tuple(native_contracts), entry.id, profile, signature)
+                code, slot_types, tuple(native_contracts), entry.id, profile, signature,
+                sleep=sleep if package_version == 2 else None)
         except bvm_package.AnalysisError as exc:
+            if package_version == 2 and exc.offset is not None:
+                pc = 0
+                for instruction in entry.code:
+                    if instruction.op is Op.LABEL:
+                        continue
+                    if pc == exc.offset:
+                        raise Diagnostic(f"entry {entry.id}: {exc}", instruction.span) from exc
+                    pc += bvm_asm.BY_NAME[instruction.op.name].width
             raise ValueError(f"entry {entry.id}: {exc}") from exc
         if resources.stack_cells > 0xFFFE or resources.fuel > 0xFFFF:
             raise ValueError(f"entry {entry.id} resource claim exceeds package wire width")
         reports.append(EntryReport(entry.id, len(code), resources.instruction_count,
                                    resources.stack_cells, resources.fuel))
         scratch_requirements.append(resources.scratch_bytes)
+        sleep_calls += resources.sleep_calls
     total_code = sum(len(code) for code in codes)
     if not total_code or total_code > 0xFFFF:
         raise ValueError("total code bytes must fit 1..65535")
@@ -239,7 +262,7 @@ def emit_package(behavior: Behavior) -> CompiledPackage:
         metadata.extend(native.id.to_bytes(4, "little"))
         metadata.extend((int(contract.effects), len(sig.args), len(sig.results)))
         metadata.extend(bytes((*sig.args, *sig.results)))
-    header = (b"BVMP" + bytes((1, 0)) + len(entries).to_bytes(2, "little") +
+    header = (b"BVMP" + bytes((package_version, 0)) + len(entries).to_bytes(2, "little") +
               len(slots).to_bytes(2, "little") + len(imports).to_bytes(2, "little") +
               total_code.to_bytes(2, "little") + interface_id.to_bytes(4, "little") +
               fingerprint)
@@ -247,5 +270,7 @@ def emit_package(behavior: Behavior) -> CompiledPackage:
     scratch = max(scratch_requirements)
     report = ResourceReport(
         len(data), max(r.stack_cells for r in reports), len(slots), len(imports),
-        scratch, behavior.persistent_cells, behavior.private_cells, tuple(reports))
+        scratch, behavior.persistent_cells, behavior.private_cells, tuple(reports),
+        sleep if package_version == 2 else None, sleep_calls,
+        sleep_calls * sleep.max_call_ms if package_version == 2 else 0)
     return CompiledPackage(data, report)

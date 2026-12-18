@@ -46,7 +46,8 @@ class StandardLibraryTests(unittest.TestCase):
         for option, diagnostic in (
             (":libraries std", "requires a list"),
             (":libraries (std std)", "duplicate library"),
-            (":libraries (zephyr)", "unknown or duplicate library"),
+            (":libraries (zephyr)", "must occur together"),
+            (":libraries (unknown)", "unknown or duplicate library"),
             (":libraries (std) " + custom % ("app.add", "#x53544411"), "ID or name conflicts"),
             (":libraries (std) " + custom % ("lizp.scalar.u32.add", "17"), "ID or name conflicts"),
             (":libraries (std) " + custom % ("std.add", "17"), "library namespace conflicts"),

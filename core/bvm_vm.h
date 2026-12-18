@@ -29,6 +29,11 @@ struct bvm_vm_config {
     uint8_t *scratch;
     size_t scratch_size;
     bool sealed;
+    /* Opt-in v2 authority, not a generic MAY_BLOCK permission. The trusted
+     * platform provisioning validator must check the reviewed wrapper identity
+     * and platform qualification before calling init, even without a preload.
+     * The resolved descriptor's user must be this exact immutable object. */
+    const struct bvm_msleep_config *msleep;
 };
 
 struct bvm_vm;

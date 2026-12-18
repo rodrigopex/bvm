@@ -1,6 +1,6 @@
 """Resolve and lower the expanded scalar language to typed stack IR."""
 from collections import ChainMap
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Mapping
 
@@ -700,10 +700,22 @@ class _Emitter:
         self._emit(Op.LABEL, span, end)
 
     def _native(self, native, span):
-        if native.effects is Effects.MAY_BLOCK or (
+        sleep = native == self.compiler.interface.sleep_native
+        if (native.effects is Effects.MAY_BLOCK and not sleep) or (
                 self.binding.profile is Profile.INLINE and native.effects is not Effects.INLINE_SAFE):
+            version = 2 if self.compiler.interface.sleep_native is not None else 1
             raise Diagnostic(f"native {native.name} is not permitted for "
-                             f"{self.binding.profile.name} package v1 entry", span)
+                             f"{self.binding.profile.name} package v{version} entry", span)
+        if sleep:
+            primary = span.call_origin or span
+            trace = tuple(frame for frame in span.trace if frame != primary)
+            if span.call_origin is not None and span != primary:
+                trace = (*trace, span)
+            self.compiler.warnings.append(Diagnostic(
+                "`zephyr.msleep` suspends the calling thread; the VM remains busy until the "
+                "invocation returns. The caller must serialize VM use.",
+                replace(primary, trace=()), trace,
+                code="W_ZEPHYR_MSLEEP"))
         self.imports[native.id] = native
         self._emit(Op.NATIVE, span, native)
 

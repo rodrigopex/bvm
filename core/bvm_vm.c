@@ -55,6 +55,10 @@ static bool overlaps_authority(struct span span, const struct bvm_vm_config *con
     if (overlaps(span, (struct span){config, sizeof(*config)}) || overlaps(span, native_table)) {
         return true;
     }
+    if (config->msleep != NULL &&
+        overlaps(span, (struct span){config->msleep, sizeof(*config->msleep)})) {
+        return true;
+    }
     if (overlaps(span, (struct span){config->signature.types,
                                     bvm_signature_size(config->signature)})) {
         return true;
@@ -101,7 +105,8 @@ static bool valid_config(const struct bvm_vm *vm, const struct bvm_vm_config *co
             }
         }
     }
-    return bvm_package_machine_authority_valid(&authority);
+    return bvm_package_machine_authority_valid(&authority) &&
+           bvm_package_msleep_valid(&authority, config->msleep);
 }
 
 static enum bvm_status ready(const struct bvm_vm *vm)
@@ -154,9 +159,10 @@ static struct bvm_vm_load_result admit(struct bvm_vm *vm, struct bvm_behavior_im
         .bindings = config->bindings[bank], .binding_capacity = config->binding_capacity,
     };
     struct bvm_verified_package *view = &vm->private_views[bank];
-    const enum bvm_package_admission admission = bvm_package_verify_machine(
+    const enum bvm_package_admission admission = bvm_package_verify_machine_msleep(
         view, image.bytes, image.size, &authority, &storage,
-        config->scratch, config->scratch_size, config->fuel_ceiling, config->signature);
+        config->scratch, config->scratch_size, config->fuel_ceiling, config->signature,
+        config->msleep);
     if (admission != BVM_PACKAGE_ACCEPT) {
         return (struct bvm_vm_load_result){BVM_ERR_ADMISSION, admission};
     }

@@ -1,4 +1,4 @@
-"""Independent host analysis for the frozen BVM package-v1 format.
+"""Independent host analysis for package v1 and opted-in fixed-machine v2.
 
 This is analysis only. It does not execute packages, provision firmware
 bindings, or make a deployment admission decision. The caller supplies the
@@ -87,6 +87,29 @@ class NativeContract:
     callable: bool = True
 
 
+MSLEEP_NATIVE_ID = 0x5A4D0001
+
+
+@dataclass(frozen=True)
+class SleepContract:
+    """Host projection of immutable fixed-machine authority, not target validation."""
+
+    sleep_native_id: int
+    max_call_ms: int
+    max_invocation_ms: int
+
+
+def validate_sleep_contract(sleep: SleepContract) -> None:
+    _config(type(sleep) is SleepContract, "msleep contract has the wrong type")
+    _config(type(sleep.sleep_native_id) is int and
+            sleep.sleep_native_id == MSLEEP_NATIVE_ID, "wrong msleep native ID")
+    _config(_uint(sleep.max_call_ms, 0x7FFFFFFF) and sleep.max_call_ms > 0,
+            "max-call-ms must be in 1..INT32_MAX")
+    _config(_uint(sleep.max_invocation_ms, 0xFFFFFFFF) and
+            sleep.max_invocation_ms >= sleep.max_call_ms,
+            "max-invocation-ms must be in max-call-ms..UINT32_MAX")
+
+
 @dataclass(frozen=True)
 class Provisioning:
     interface_id: int
@@ -117,6 +140,8 @@ class CodeResources:
     stack_cells: int
     fuel: int
     scratch_bytes: int
+    sleep_calls: int = 0
+    sleep_reservation_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -126,6 +151,8 @@ class Analysis:
     slot_types: tuple[Type, ...]
     imports: tuple[int, ...]
     fingerprint: bytes
+    sleep_calls: int = 0
+    sleep_reservation_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -256,8 +283,10 @@ def _signature_bytes(sig: Signature) -> bytes:
 
 
 def interface_fingerprint(interface_id: int, entries: tuple[EntryContract, ...],
-                          imports: tuple[NativeContract, ...]) -> bytes:
-    """Return the canonical package-v1 interface fingerprint.
+                          imports: tuple[NativeContract, ...], *,
+                          package_version: int = 1,
+                          sleep: SleepContract | None = None) -> bytes:
+    """Return the canonical versioned interface fingerprint (v1 by default).
 
     Descriptor rows are validated and sorted by stable ID before encoding.
     Duplicate IDs and out-of-wire-range values are rejected.
@@ -294,7 +323,11 @@ def interface_fingerprint(interface_id: int, entries: tuple[EntryContract, ...],
         raise ValueError("duplicate entry ID")
     if len({native.id for native in checked_imports}) != len(checked_imports):
         raise ValueError("duplicate native ID")
-    preimage = bytearray(b"BVM-IFACE-v1\0")
+    if type(package_version) is not int or package_version not in (1, 2):
+        raise ValueError("unsupported package version")
+    if package_version == 2:
+        validate_sleep_contract(sleep)
+    preimage = bytearray(f"BVM-IFACE-v{package_version}\0".encode("ascii"))
     preimage.extend((0).to_bytes(1, "little"))
     preimage.extend(interface_id.to_bytes(4, "little"))
     preimage.extend(len(checked_entries).to_bytes(2, "little"))
@@ -307,21 +340,58 @@ def interface_fingerprint(interface_id: int, entries: tuple[EntryContract, ...],
         preimage.extend(native.id.to_bytes(4, "little"))
         preimage.append(int(native.effects))
         preimage.extend(_signature_bytes(native.signature))
+    if package_version == 2:
+        for value in (sleep.sleep_native_id, sleep.max_call_ms, sleep.max_invocation_ms):
+            preimage.extend(value.to_bytes(4, "little"))
     return hashlib.sha256(preimage).digest()
+
+
+def _sleep_profile(imports, entry_id, profile, signature, decoded, sleep):
+    """Run only after decode, forward edges and reachability succeed."""
+    if sleep is not None and any(
+            native.id == sleep.sleep_native_id and
+            (native.effects != Effect.MAY_BLOCK or
+             native.signature != Signature((Type.I32,), (Type.I32,)))
+            for native in imports):
+        _fail(Outcome.INTERFACE, "msleep import must match the exact descriptor", entry_id)
+    for native in imports:
+        if native.effects == Effect.MAY_BLOCK and not (
+                sleep is not None and native.id == sleep.sleep_native_id and
+                native.signature == Signature((Type.I32,), (Type.I32,))):
+            _fail(Outcome.PROFILE, "MAY_BLOCK import is disallowed", entry_id)
+    if sleep is None:
+        return 0
+    if (entry_id != 1 or profile != Profile.THREAD or
+            signature != Signature((Type.U32,), (Type.U32,))):
+        _fail(Outcome.PROFILE, "v2 requires fixed THREAD entry 1, u32 -> u32", entry_id)
+    limit = sleep.max_invocation_ms // sleep.max_call_ms
+    count = 0
+    for item in decoded.values():
+        if item.op == 7 and imports[item.arg].id == sleep.sleep_native_id:
+            count += 1
+            if count > limit:
+                _fail(Outcome.PROFILE, "msleep reservation exceeds max-invocation-ms",
+                      entry_id, item.pc)
+    return count
 
 
 def analyze_code_resources(code: bytes, slots: tuple[Type, ...],
                            imports: tuple[NativeContract, ...], entry_id: int,
-                           profile: Profile, signature: Signature) -> CodeResources:
+                           profile: Profile, signature: Signature, *,
+                           sleep: SleepContract | None = None) -> CodeResources:
     """Analyze one trusted-host code slice using the package verifier's rules."""
     if type(code) is not bytes or not 1 <= len(code) <= 0xFFFF:
         raise ValueError("code slice length must be in 1..65535 bytes")
-    if any(native.effects == Effect.MAY_BLOCK for native in imports):
+    if sleep is not None:
+        validate_sleep_contract(sleep)
+    elif any(native.effects == Effect.MAY_BLOCK for native in imports):
+        # Preserve the legacy trusted-host emitter's v1 diagnostic precedence.
         raise AnalysisError(Outcome.PROFILE, "MAY_BLOCK import is disallowed", entry_id)
     internal_imports = tuple(_Native(n.id, n.effects, n.signature) for n in imports)
     decoded = _decode(code, slots, internal_imports, entry_id)
     edges = _edges(decoded, entry_id)
     _reachable(decoded, edges, entry_id)
+    count = _sleep_profile(internal_imports, entry_id, profile, signature, decoded, sleep)
     if profile == Profile.INLINE and any(
             item.op == 7 and internal_imports[item.arg].effects != Effect.INLINE_SAFE
             for item in decoded.values()):
@@ -331,7 +401,8 @@ def analyze_code_resources(code: bytes, slots: tuple[Type, ...],
         _Entry(entry_id, len(code), 0xFFFF, 0xFFFF, profile, signature),
         decoded, edges, slots, internal_imports)
     scratch = 2 * len(code) + len(decoded) * (4 + peak) + peak
-    return CodeResources(len(decoded), peak, fuel, scratch)
+    return CodeResources(len(decoded), peak, fuel, scratch, count,
+                         count * sleep.max_call_ms if sleep else 0)
 
 
 def _decode(code: bytes, slots: tuple[Type, ...], imports: tuple[_Native, ...],
@@ -468,12 +539,35 @@ def analyze(package: bytes, provisioning: Provisioning) -> Analysis:
     Raise :class:`AnalysisError` with the first frozen-spec outcome on
     rejection. This does not execute code or establish target suitability.
     """
+    return _analyze(package, provisioning)
+
+
+def analyze_fixed(package: bytes, provisioning: Provisioning, *,
+                  sleep: SleepContract | None = None) -> Analysis:
+    """Host fixed-machine analysis; does not validate C wrapper/user identity."""
+    entries = _validate_provisioning(provisioning)
+    _config(len(entries) == 1 and
+            entries[0].signature == Signature((Type.U32,), (Type.U32,)),
+            "fixed machine requires one u32 -> u32 signature")
+    if sleep is not None:
+        validate_sleep_contract(sleep)
+        native = provisioning.natives.get(sleep.sleep_native_id)
+        _config(native is not None and native.callable and
+                native.effects == Effect.MAY_BLOCK and
+                native.signature == Signature((Type.I32,), (Type.I32,)),
+                "msleep authority must expose the exact callable descriptor")
+    return _analyze(package, provisioning, fixed=True, sleep=sleep)
+
+
+def _analyze(package, provisioning, *, fixed=False, sleep=None):
     expected_entries = _validate_provisioning(provisioning)
     if len(package) > provisioning.package_bytes:
         _fail(Outcome.PACKAGE_CAPACITY, "package exceeds provisioned byte limit")
     if len(package) < 50 or package[:4] != b"BVMP":
         _fail(Outcome.FORMAT, "short header or wrong magic")
-    if package[4] != 1 or package[5] != 0:
+    version = package[4]
+    if (version not in ((1, 2) if fixed and sleep is not None else (1,)) or
+            package[5] != 0):
         _fail(Outcome.VERSION, "unsupported package or ISA version")
     entry_count, slot_count, import_count, code_bytes = (
         _u16(package, 6), _u16(package, 8), _u16(package, 10), _u16(package, 12))
@@ -535,6 +629,10 @@ def analyze(package: bytes, provisioning: Provisioning) -> Analysis:
     if pos != metadata_end or sum(e.length for e in entries) != code_bytes:
         _fail(Outcome.FORMAT, "metadata or code slices do not partition package")
 
+    if fixed and len(entries) == 1 and len(expected_entries) == 1:
+        # Fixed matching uses wire ID/profile with the trusted fixed signature.
+        expected_entries = (EntryContract(entries[0].id, entries[0].profile,
+                            expected_entries[0].signature, expected_entries[0].fuel_limit),)
     if (interface_id != provisioning.interface_id or
             tuple((e.id, e.profile, e.signature) for e in entries) !=
             tuple((e.id, e.profile, e.signature) for e in expected_entries)):
@@ -545,9 +643,10 @@ def analyze(package: bytes, provisioning: Provisioning) -> Analysis:
         if desc is None or not desc.callable or desc.effects != native.effects or desc.signature != native.signature:
             _fail(Outcome.INTERFACE, f"native {native.id} does not match callable firmware descriptor")
         trusted_imports.append(desc)
-    if interface_fingerprint(interface_id, expected_entries, tuple(trusted_imports)) != fingerprint:
+    if interface_fingerprint(interface_id, expected_entries, tuple(trusted_imports),
+                             package_version=version, sleep=sleep) != fingerprint:
         _fail(Outcome.INTERFACE, "compatibility fingerprint mismatch")
-    if any(n.id not in provisioning.grants for n in imports):
+    if not fixed and any(n.id not in provisioning.grants for n in imports):
         _fail(Outcome.CAPABILITY, "native import is not granted")
     if len(slot_types) > provisioning.data_cells:
         _fail(Outcome.DATA_CAPACITY, "insufficient persistent data cells")
@@ -577,13 +676,17 @@ def analyze(package: bytes, provisioning: Provisioning) -> Analysis:
     for entry, _start, _code, decoded, edges, _quota in slices:
         _reachable(decoded, edges, entry.id)
     # Structural checks for every entry are complete before any profile check.
-    for entry in entries:
-        if any(n.effects == Effect.MAY_BLOCK for n in imports):
-            _fail(Outcome.PROFILE, "MAY_BLOCK import is disallowed")
+    sleep_calls = 0
+    for entry, _start, _code, decoded, _edges_for_entry, _quota in slices:
+        sleep_calls += _sleep_profile(imports, entry.id, entry.profile, entry.signature,
+                                      decoded, sleep if version == 2 else None)
+        if version == 2 and len(entries) != 1:
+            _fail(Outcome.PROFILE, "v2 requires one fixed entry")
+        if fixed and entry.profile != Profile.THREAD:
+            _fail(Outcome.PROFILE, "fixed machine requires THREAD entry", entry.id)
         if entry.profile == Profile.INLINE:
-            sl = next(s for s in slices if s[0].id == entry.id)
             if any(i.op == 7 and imports[i.arg].effects != Effect.INLINE_SAFE
-                   for i in sl[3].values()):
+                   for i in decoded.values()):
                 _fail(Outcome.PROFILE, "INLINE entry calls a non-INLINE_SAFE native",
                       entry.id)
     reports: list[EntryAnalysis] = []
@@ -596,4 +699,5 @@ def analyze(package: bytes, provisioning: Provisioning) -> Analysis:
         reports.append(EntryAnalysis(entry.id, start, entry.length, len(decoded),
                                      peak, fuel, quota))
     return Analysis(interface_id, tuple(reports), tuple(slot_types),
-                    tuple(n.id for n in imports), fingerprint)
+                    tuple(n.id for n in imports), fingerprint, sleep_calls,
+                    sleep_calls * sleep.max_call_ms if version == 2 else 0)

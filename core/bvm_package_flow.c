@@ -110,17 +110,22 @@ static bool all_reachable(const struct bvm_verified_package *view, uint8_t *reac
     return true;
 }
 
-static bool valid_profiles(const struct bvm_verified_package *view, bool thread_only)
+static bool valid_profiles(const struct bvm_verified_package *view, bool thread_only,
+                            const struct bvm_msleep_config *msleep)
 {
     const struct bvm_native_authority *const *bindings = view->private_bindings;
     for (size_t i = 0; i < view->private_import_count; ++i) {
-        if (bindings[i]->effects == BVM_NATIVE_MAY_BLOCK) {
+        if (bindings[i]->effects == BVM_NATIVE_MAY_BLOCK &&
+            (msleep == NULL || bindings[i]->id != msleep->sleep_native_id)) {
             return false;
         }
     }
     struct bvm_entry_cursor cursor = bvm_package_entries(view);
     for (size_t i = 0; i < view->private_entry_count; ++i) {
         const struct bvm_package_entry entry = bvm_package_next_entry(&cursor);
+        if (msleep != NULL && (entry.id != 1u || entry.profile != BVM_PROFILE_THREAD)) {
+            return false;
+        }
         if (entry.profile == BVM_PROFILE_INLINE) {
             if (thread_only) {
                 return false;
@@ -131,6 +136,25 @@ static bool valid_profiles(const struct bvm_verified_package *view, bool thread_
                     return false;
                 }
             }
+        }
+    }
+    if (msleep != NULL) {
+        /* Count all decoded calls, including mutually exclusive arms.
+         * Forward reachability has succeeded. No additional scratch is used. */
+        uint32_t count = 0u;
+        cursor = bvm_package_entries(view);
+        const struct bvm_package_entry entry = bvm_package_next_entry(&cursor);
+        for (size_t pc = 0; pc < entry.length; pc += bvm_instruction_width(entry.code[pc])) {
+            if (entry.code[pc] == BVM_OP_NATIVE &&
+                bindings[bvm_read_u16(entry.code + pc + 1u)]->id == msleep->sleep_native_id) {
+                if (count == UINT32_MAX) {
+                    return false;
+                }
+                ++count;
+            }
+        }
+        if (count > msleep->max_invocation_ms / msleep->max_call_ms) {
+            return false;
         }
     }
     return true;
@@ -300,7 +324,8 @@ static enum bvm_package_admission verify_shapes(const struct bvm_verified_packag
 
 enum bvm_package_admission bvm_package_verify_code(const struct bvm_verified_package *view,
                                                     uint8_t *scratch, size_t scratch_size,
-                                                    bool thread_only)
+                                                    bool thread_only,
+                                                    const struct bvm_msleep_config *msleep)
 {
     const enum bvm_package_admission decode_status = decode_all(view, scratch_size);
     if (decode_status != BVM_PACKAGE_ACCEPT) {
@@ -309,7 +334,7 @@ enum bvm_package_admission bvm_package_verify_code(const struct bvm_verified_pac
     if (!valid_edges(view, scratch) || !all_reachable(view, scratch)) {
         return BVM_PACKAGE_CONTROL_FLOW;
     }
-    if (!valid_profiles(view, thread_only)) {
+    if (!valid_profiles(view, thread_only, msleep)) {
         return BVM_PACKAGE_PROFILE;
     }
     struct bvm_entry_cursor cursor = bvm_package_entries(view);
