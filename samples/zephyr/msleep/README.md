@@ -1,4 +1,4 @@
-# Optional direct msleep: host proof and blocked target qualification
+# Optional direct msleep: host and QEMU evidence
 
 The trait, behavior and machine here exercise optional direct `zephyr.msleep`.
 `main.c` demonstrates a **private, application-owned main-thread calling path**,
@@ -102,13 +102,52 @@ Host stubs are **not real Zephyr execution**, timing or timeout qualification.
 For this package N=1, L=1000, B=3000, R=1000 requested milliseconds. B is not a
 deadline. Actual target flash, RAM, wrapper/kernel stack and latency are unmeasured.
 
-## Exact target blocker and next commands
+## QEMU validation of the reviewed implementation
 
-The #4D environment has `/Users/rodrigopeixoto/.pyenv/shims/west` and
-`/opt/homebrew/bin/qemu-system-arm`, but `ZEPHYR_BASE` is unset and the attached
-repository has neither `ws/.west` nor `ws/zephyr`. No pinned workspace/source or
-generated config is available. No bootstrap, install, fetch, or external
-environment change was attempted. Reproduce discovery:
+Reused the pinned Zephyr v4.5.0 workspace from an earlier BVM thread, without
+changing it. The stock sample built for `qemu_cortex_m3`; it still refuses to
+qualify by default. A scratch copy of the same sample replaced only the
+application qualification hook and added test checks and console output.
+The Lizp policy, generated machine path, verifier and sleep wrapper were
+unchanged. In the scratch firmware the qualification accepted only the
+reviewed sleep ID with `L=1000` and `B=3000`, on the main-thread path.
+
+- Zephyr `41d10b59730406bbab4ca9f1fbbe9e96aafb4966`, CMSIS `1c1840af7a7e757d6e2fec3ddb0e5ce0dfcc93c8`, Zephyr SDK 1.0.1 (GNU 14.3.0).
+- Board `qemu_cortex_m3/ti_lm3s6965`: 100 Hz, tickless, 64-bit timeouts,
+  single CPU, multithreading and `SCHED_MULTIQ`, main priority 0 and stack
+  capacity 2,048 B. Harness `.config` SHA-256:
+  `863ae1d709b13d633ce727378bcb93ff23da40962b75c409011714733db22342`.
+- At this revision, `include/zephyr/sleep.h` converts the `int32_t` milliseconds
+  through `Z_TIMEOUT_MS`; `include/zephyr/sys/clock.h` yields 0–100 relative
+  ticks for 0–1,000 ms with this configuration, excluding the `-1` forever
+  sentinel. `kernel/sleep.c` explicitly yields for zero, otherwise schedules
+  a timeout, reports zero on normal expiry and reports remaining ticks on
+  early wake. The harness's timer callback only wakes the main thread; it
+  never calls BVM. Only the main thread accesses the machine.
+
+Observed in `west build -t run` (the test runner stopped QEMU after `PASS`):
+
+```text
+MSLEEP zero OK
+MSLEEP ordinary OK ticks=5
+MSLEEP early wake OK remaining=960
+MSLEEP over-limit fault OK
+MSLEEP QEMU PASS
+```
+
+The ordinary request was 40 ms; the early wake interrupted a 1,000 ms request.
+A 1,001 ms request returned a native fault without a result. The QEMU harness
+linked 20,732 B flash and 5,496 B RAM; these are whole-image sizes, not the
+cost of the library. Stack use, wall-clock bounds and hardware were not
+measured. This validates the tested configuration, not other targets or an
+unqualified build of the stock sample.
+
+## Reuse a pinned workspace
+
+The initial #4D environment had `west` and `qemu-system-arm`, but no
+`ZEPHYR_BASE` or `ws/` in the attached worktree. The validation above reused
+an existing workspace; no bootstrap, install, or fetch was needed. To check
+what the current worktree provides:
 
 ```sh
 command -v west
@@ -118,13 +157,17 @@ test -d ws/.west
 test -d ws/zephyr
 ```
 
-After an authorized pinned workspace is attached, inspect it without updating:
+With an available pinned workspace, inspect it without updating. When
+reusing a workspace read-only, keep Zephyr's toolchain cache in scratch:
 
 ```sh
 git -C "$ZEPHYR_BASE" rev-parse HEAD
 west topdir
 west list zephyr -f '{path} {revision}'
-west build -b qemu_cortex_m3 samples/zephyr/msleep -d "$DELTA_SCRATCH_DIR/zephyr-msleep"
+mkdir -p "$DELTA_SCRATCH_DIR/zephyr-cache"
+west build -b qemu_cortex_m3 "$BVM_ROOT/samples/zephyr/msleep" \
+  -d "$DELTA_SCRATCH_DIR/zephyr-msleep" -- \
+  -DUSER_CACHE_DIR="$DELTA_SCRATCH_DIR/zephyr-cache"
 ```
 
 Inspect the generated `.config` and pinned source, complete the reviewed
@@ -134,6 +177,5 @@ qualification above, rebuild, then run:
 west build -d "$DELTA_SCRATCH_DIR/zephyr-msleep" -t run
 ```
 
-As shipped the sample fails closed before effects; do not count that as sleep
-execution. The QEMU build/run, zero/early-wake behavior and target resource
-measurements remain **blocked and unexecuted**.
+As shipped, the sample still fails closed before effects. Do not count a run
+of the unqualified sample as sleep execution.
