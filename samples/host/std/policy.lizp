@@ -1,0 +1,4 @@
+(import std)
+
+(behavior next-count :requires counter :input n
+  (+ n 1))

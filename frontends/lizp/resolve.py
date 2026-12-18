@@ -88,6 +88,7 @@ class FixtureExports:
     natives: tuple[Native, ...] = ()
     constants: tuple[ConstantExport, ...] = ()
     intrinsics: tuple[Native, ...] = ()
+    intrinsic_libraries: tuple[tuple[str, str], ...] = ()
 
 
 def _identifier(name: str) -> bool:
@@ -140,14 +141,9 @@ class Catalog:
         conflict = sorted(self.namespaces & self.exports.keys())
         if conflict:
             raise ValueError(f"fixture export conflicts with namespace: {conflict[0]}")
+        self.intrinsic_libraries = dict(fixtures.intrinsic_libraries)
+        self.namespaces.update(self.intrinsic_libraries.values())
         self.roots = {name.split(".")[0] for name in self.namespaces}
-
-    def require_intrinsic(self, operator: str, source: Scalar, span: Span) -> Native:
-        name, _, _ = _intrinsic_signature(operator, source)
-        native = self.intrinsics.get(name)
-        if native is None:
-            raise Diagnostic(f"missing host fixture intrinsic binding: {name}", span)
-        return native
 
 
 def builtin(name: str) -> str | None:
@@ -232,6 +228,16 @@ class FileScope:
     def canonical(self, name: str) -> str:
         root, dot, tail = name.partition(".")
         return self.aliases.get(root, root) + dot + tail
+
+    def require_intrinsic(self, operator: str, source: Scalar, span: Span) -> Native:
+        name, _, _ = _intrinsic_signature(operator, source)
+        native = self.catalog.intrinsics.get(name)
+        if native is None:
+            raise Diagnostic(f"missing host fixture intrinsic binding: {name}", span)
+        library = self.catalog.intrinsic_libraries.get(name)
+        if library is not None and library not in self.imports:
+            raise Diagnostic(f"operator {operator} requires (import {library})", span)
+        return native
 
     def resolve(self, name: str, span: Span) -> Native | ConstantExport:
         if "." in name:
