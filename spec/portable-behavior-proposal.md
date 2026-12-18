@@ -31,6 +31,9 @@ The C implementations are linked by firmware as usual. Sharing a definition
 does not imply shared mutable VM state. Per-machine binding overrides and
 trait composition are deferred.
 
+See the [native library proposal](native-libraries-proposal.md) for explicit
+trait opt-in to maintained catalogs without changing package admission.
+
 Illustrative authoring syntax (not frozen):
 
 ```lisp

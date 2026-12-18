@@ -177,7 +177,10 @@ extern struct bvm_vm {object_symbol};
 /* Call deinit before reinitializing. Backing remains private and fixed. */
 #endif
 """
-    lines = [f'#include "{prefix}.h"', f'#include "{declarations}"', native_source]
+    lines = [f'#include "{prefix}.h"', f'#include "{declarations}"']
+    if any(row.library == "std" for row in machine.manifest.natives):
+        lines.append('#include "bvm_std.h"')
+    lines.append(native_source)
     pointers = {}
     arrays = (("stack", "uint32_t", ":stack-cells"),
               ("data", "uint32_t", ":data-cells"),

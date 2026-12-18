@@ -8,6 +8,7 @@ from .native_build import (
     Manifest, ManifestError, _report_json, _symbol, _uint, _unqualified,
     parse_binding_forms, read_source, _source_signatures,
 )
+from .native_libraries import LIBRARIES
 from .ir import Scalar
 from .package import emit_package
 from .reader import Diagnostic, ListNode, Literal, Span, Symbol, read
@@ -59,7 +60,7 @@ def read_trait(path):
         raise Diagnostic("expected exactly one (vm-trait NAME ...) declaration", forms[1].span)
     form = forms[0]
     name = _name(form.items[1], "trait name")
-    fields, natives = _options(form.items[2:], {":id", ":input", ":result"},
+    fields, natives = _options(form.items[2:], {":id", ":input", ":result", ":libraries"},
                                {":id", ":input", ":result"}, form)
     _uint(fields[":id"], 0xFFFFFFFF, "interface ID", 1)
     for key in (":input", ":result"):
@@ -88,6 +89,37 @@ def read_trait(path):
         manifest, _ = parse_binding_forms(text, (*contract, *natives, behavior))
     except ManifestError as exc:
         raise Diagnostic(str(exc), form.span) from exc
+    if ":libraries" in fields:
+        selection = fields[":libraries"]
+        if not isinstance(selection, ListNode):
+            raise Diagnostic(":libraries requires a list of library names", selection.span)
+        combined = list(manifest.natives)
+        ids = {row.native.id for row in combined}
+        names = {row.native.name for row in combined}
+        roots = {name.partition(".")[0] for name in names}
+        selected = set()
+        for item in selection.items:
+            library = _name(item, "library name")
+            if library not in LIBRARIES or library in selected:
+                raise Diagnostic(f"unknown or duplicate library: {library}", item.span)
+            if library in roots:
+                raise Diagnostic(f"library namespace conflicts with native declarations: {library}",
+                                 item.span)
+            if any(row.symbol.startswith(f"bvm_{library}_") for row in manifest.natives):
+                raise Diagnostic(f"native symbol conflicts with library C namespace: {library}",
+                                 item.span)
+            selected.add(library)
+            for row in LIBRARIES[library]:
+                if row.native.id in ids or row.native.name in names:
+                    raise Diagnostic(f"library native ID or name conflicts: {row.native.name}",
+                                     item.span)
+                ids.add(row.native.id)
+                names.add(row.native.name)
+                combined.append(row)
+        if len(combined) > 0xFFFF:
+            raise Diagnostic("package mode supports at most 65535 native declarations",
+                             selection.span)
+        manifest = replace(manifest, natives=tuple(combined))
     return Trait(name, manifest)
 
 

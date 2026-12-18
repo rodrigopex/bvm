@@ -71,6 +71,7 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tools/lizpc"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/cli.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/native_build.py"
+        "${PROJECT_SOURCE_DIR}/frontends/lizp/native_libraries.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/vm_build.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/trait_build.py"
         "${PROJECT_SOURCE_DIR}/frontends/lizp/ir.py"
@@ -271,6 +272,45 @@ if(BUILD_TESTING)
     add_test(NAME lizp_trait_build COMMAND "${Python3_EXECUTABLE}" -B -m unittest
              frontends.lizp.tests.test_trait_build)
     set_tests_properties(lizp_trait_build PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+
+    set(std_source "${PROJECT_SOURCE_DIR}/samples/host/std")
+    set(std_generated "${PROJECT_BINARY_DIR}/generated/std")
+    set(std_machine "${std_generated}/bvm_machine_counter.c")
+    set(std_access "${std_generated}/lz_vms.h")
+    set(std_package "${std_generated}/standalone/package.inc")
+    add_custom_command(
+        OUTPUT "${std_machine}" "${std_generated}/bvm_machine_counter.h"
+               "${std_generated}/vm_resources.json" "${std_access}" "${std_package}"
+               "${std_generated}/standalone/package.bvmp" "${std_generated}/standalone/resources.json"
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                "${std_source}/machine.lizp" --emit vm --declarations bvm.h
+                --trait "${std_source}/trait.lizp" --behavior-source "${std_source}/policy.lizp"
+                --out-dir "${std_generated}"
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                "${std_source}/machine.lizp" --emit vm-access --out-dir "${std_generated}"
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/lizpc"
+                "${std_source}/policy.lizp" --emit package --trait "${std_source}/trait.lizp"
+                --out-dir "${std_generated}/standalone"
+        DEPENDS "${std_source}/machine.lizp" "${std_source}/trait.lizp"
+                "${std_source}/policy.lizp" ${native_generator_dependencies}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
+    add_custom_target(bvm_std_artifacts DEPENDS "${std_machine}" "${std_access}" "${std_package}")
+    add_executable(bvm_std_sample "${std_source}/main.c" "${std_machine}" "${std_access}")
+    add_dependencies(bvm_std_sample bvm_std_artifacts)
+    target_include_directories(bvm_std_sample PRIVATE libraries/std "${std_generated}")
+    target_link_libraries(bvm_std_sample PRIVATE bvm)
+    target_compile_options(bvm_std_sample PRIVATE ${bvm_strict_prototype_flags} ${bvm_sanitizer_flags})
+    add_executable(bvm_std_test tests/test_bvm_std.c "${std_package}")
+    add_dependencies(bvm_std_test bvm_std_artifacts)
+    target_include_directories(bvm_std_test PRIVATE libraries/std "${std_generated}")
+    target_link_libraries(bvm_std_test PRIVATE bvm)
+    target_compile_options(bvm_std_test PRIVATE ${bvm_strict_prototype_flags} ${bvm_sanitizer_flags})
+    add_test(NAME std_sample COMMAND bvm_std_sample)
+    add_test(NAME std_wrappers COMMAND bvm_std_test)
+    add_test(NAME lizp_native_libraries COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+             frontends.lizp.tests.test_native_libraries)
+    set_tests_properties(lizp_native_libraries PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+
     set(trait_vm_source "${PROJECT_SOURCE_DIR}/tests/fixtures/trait_vm")
     set(trait_vm_generated "${PROJECT_BINARY_DIR}/generated/trait_vm")
     set(trait_vm_outputs)

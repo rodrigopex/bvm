@@ -134,6 +134,7 @@ class NativeDescriptor:
     native: Native
     binding_kind: str
     symbol: str
+    library: str | None = None
 
 
 @dataclass(frozen=True)
@@ -415,7 +416,11 @@ def _source_signatures(manifest: Manifest, source: str, tier: str,
     try:
         lower = lower_sources if forms is None else lower_forms
         lowered = lower({source_name: source if forms is None else forms},
-                        fixtures=FixtureExports(natives=exports, intrinsics=intrinsics),
+                        fixtures=FixtureExports(
+                            natives=exports, intrinsics=intrinsics,
+                            intrinsic_libraries=tuple(
+                                (d.native.name, d.library) for d in manifest.natives
+                                if d.library is not None)),
                         interfaces=(interface,), tier=tier)
     except (ValueError, Diagnostic) as exc:
         raise ManifestError(str(exc)) from exc

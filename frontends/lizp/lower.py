@@ -671,7 +671,7 @@ class _Emitter:
                     self._emit(Op.DROP, span)
                 self._emit(Op.PUSH, span, Cell(typ, expr.known))
             else:
-                native = self.compiler.scope.catalog.require_intrinsic(expr.data, args[0].concrete, span)
+                native = self.compiler.scope.require_intrinsic(expr.data, args[0].concrete, span)
                 self._native(native, span)
         else:
             raise AssertionError(f"unhandled scalar expression: {op}")

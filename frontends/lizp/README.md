@@ -119,6 +119,19 @@ wire encoding, target activation or OTA. Existing pre-7A firmware-linked
 remain unchanged. The provisional machine-bound `--vm` option and standalone
 `(body …)` workflow have been removed; use named behaviors and `--trait`.
 
+### Portable scalar `std`
+
+Select `:libraries (std)` in a `vm-trait` and write `(import std)` in the
+behavior source. The trait authorizes the bindings; a source import cannot
+add authority. `std` supplies the checked `i32` and `u32` implementations of
+the existing arithmetic and comparison operators. It exports no ordinary
+function names, so `(use std)` is not needed. Literal folding and traits that
+provide their own explicit bindings keep their existing rules.
+
+Generated machines with `std` need `libraries/std` on the C include path.
+Standalone packages do not read any C headers. See the
+[host sample](../../samples/host/std/README.md) for a build and execution example.
+
 ## Trait-backed machine generation (portability checkpoint 2)
 
 This host-only path reuses the fixed-machine generator and current C API.
