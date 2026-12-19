@@ -1,11 +1,32 @@
-# BVM — Behavior Virtual Machine
+# LIZP — Lifecycle Integration for Zephyr Products
 
-BVM runs embedded application policy without a heap or a compiler on the
-device. Keep drivers, device operations, and scheduling in C; write rules such
-as when to start a fan or report a fault in Lizp, a small Lisp-inspired
-language. The `lizpc` host compiler turns `.lizp` source into bytecode and
-generates a C instance with fixed-capacity storage for the firmware build.
-The portable C core does not depend on Zephyr or Lizp.
+**Configure the product. Provision each device. Program its behavior.**
+
+With LIZP, you write application policies in **Lizp**, a small Lisp-inspired
+language, and run them on **BVM** (Behavior Virtual Machine). Drivers,
+device operations, and scheduling stay in C.
+
+Consider a manufacturer shipping thousands of temperature controllers with
+the same firmware. LIZP separates the configuration they share, the data
+unique to each device, and the rules that govern the fan at runtime.
+
+| Lifecycle stage | Temperature controller example | Support today |
+|---|---|---|
+| **Configuration** | Choose features, bind C functions, and set memory limits at build time. | `lizpc` generates fixed-capacity machines. [Static feature configuration](STATIC_CONFIGURATION.md) is deferred. |
+| **Provisioning** | Assign each unit a serial number, credentials, and sensor calibration during manufacturing or commissioning. | A project goal, not yet implemented. |
+| **Behavior** | Decide when to run the fan and how to respond to a fault. | Firmware runs embedded behaviors. Replacement has been demonstrated on the host only. |
+
+## Static firmware. Dynamic behavior.
+
+The `lizpc` host compiler turns `.lizp` source into bytecode and generates
+C code for the firmware build. BVM runs the bytecode with fixed storage
+and no heap or on-device compiler. The portable C core does not depend on
+Zephyr or Lizp.
+
+The proposed [feature configuration backend](PROJECT.md#114-generated-c-macros)
+would complement Zephyr's Devicetree and Kconfig. At build time, `lizpc`
+would turn software feature declarations into C macros in `lizp_generated.h`.
+Using those macros would not require BVM or a runtime configuration parser.
 
 ## Example: one fan policy, three entry points
 
@@ -184,10 +205,11 @@ sh zephyr-test/setup.sh
 This creates the ignored `ws/` directory from the tracked
 [`zephyr-test/west.yml`](zephyr-test/west.yml). It fetches only Zephyr v4.5.0
 and the `cmsis_6` revision selected by that release. Both checkouts must
-have depth one. The script ignores any inherited `ZEPHYR_BASE`, but BVM must
-not sit inside another west workspace. A failed `west init` is cleaned up so
-it can be retried. An existing workspace, including one left by a failed
-fetch, is not overwritten; move it aside before reconstructing it.
+have depth one. The script ignores any inherited `ZEPHYR_BASE`, but this
+repository must not sit inside another west workspace. A failed `west init`
+is cleaned up so it can be retried. An existing workspace, including one
+left by a failed fetch, is not overwritten; move it aside before
+reconstructing it.
 
 The bootstrap does not install Python packages or an SDK. A Cortex-M3
 smoke build needs the Zephyr build requirements in the `zephyr` environment
