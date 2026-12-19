@@ -725,6 +725,25 @@ the runtime roadmap. S3 reuses Phase 6's native integration; Phase 6 does not
 depend on S3. Devicetree/Kconfig replacement, complex overlays and additional
 provisioning backends are outside this experiment.
 
+## Independent track T1 — Lizp language server
+
+Developer tooling per [PROJECT §12.10](PROJECT.md#1210-language-server-and-developer-tooling).
+Never blocks Part 2; Part 2 never waits for it. Outside the review table:
+implemented in-session and reviewed by the maintainer through its commits.
+Compiler output, the ISA and package formats do not change.
+
+| Checkpoint | Scope | Gate |
+|---|---|---|
+| **T1.0 — decision** | Record the design and the [`lizp_commands.json` format](spec/lizp-commands-v1.md) | Docs only |
+| **T1.1 — shared analysis** | Error-tolerant `scan()` shared by `read()`; source overrides for unsaved buffers; split build functions into analyze and write; `frontends/lizp/analysis.py` `check(argv, overrides)` that never writes | Existing tests pass; every sample's generated files byte-identical before and after; new analysis tests |
+| **T1.2 — Zephyr build context** | `cmake/bvm_lizpc.cmake` helper writes `lizp_commands.json`; migrate Zephyr samples and `tests/zephyr/setup` only | Generated C unchanged; every recorded entry checks clean; a `west build` of the msleep sample produces the file |
+| **T1.3 — server** | `frontends/lizp/lsp/` (pygls) launched by `tools/lizp-lsp`: syntax diagnostics, highlighting, folding and outline as you type; `check` on save; no-context fallback | Client tests for syntax, semantic, warning, multi-file and position-encoding cases; frontend tests still pass without pygls |
+| **T1.4 — Zed** | `editors/zed/` extension: existing Common Lisp tree-sitter grammar (Scheme as fallback) pinned by commit, Lizp queries, Rust/WASM launcher for the Python server | Pinned grammar parses every repository `.lizp` file without error nodes, or limits are recorded; manual smoke test on the msleep sample |
+| **T1.5 — docs** | Editor setup in the READMEs | Docs match the shipped behavior |
+
+Deferred: multi-error recovery in the compiler, VS Code, Neovim and Helix
+support, a dedicated Lizp tree-sitter grammar, and host CTest build context.
+
 ## Cross-phase tracking
 
 | Area | Required evidence |
