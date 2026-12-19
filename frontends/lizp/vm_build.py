@@ -10,17 +10,10 @@ from .native_build import (
     Manifest, ManifestError, Output, _declaration_include, _symbol,
     _uint, generate_c, read_source, write_outputs,
 )
+from .options import VM_LIMITS, VM_OPTIONS
 from .reader import Diagnostic, ListNode, Literal, Symbol, read
 
-
-# Units match bvm_vm_config, including scratch bytes and per-bank binding slots.
-# A minimal u32 echo package is a 50-byte header, 15-byte entry and HALT;
-# its scratch quota is 2*1 + 1*(4+1) + 1 = 8 bytes (package-v1 formula).
-LIMITS = {
-    ":stack-cells": (65534, 1), ":data-cells": (65535, 0),
-    ":binding-slots": (65535, 0), ":scratch-bytes": (0xFFFFFFFF, 8),
-    ":package-bytes": (0xFFFFFFFF, 66), ":fuel": (65535, 1),
-}
+LIMITS = VM_LIMITS
 
 
 def machine_declaration(path, *, text=None):
@@ -108,8 +101,7 @@ def read_machine(path, tier="builtins", *, trait_path=None, behavior_source=None
             index += 1
             continue
         key = _symbol(item, "a VM option")
-        if key not in {*LIMITS, ":sealed",
-                       ":implements", ":preload", ":allow-msleep"} or key in fields:
+        if key not in VM_OPTIONS or key in fields:
             raise Diagnostic(f"unknown or duplicate VM option: {key}", item.span)
         if index + 1 == len(items):
             raise Diagnostic(f"missing value for {key}", item.span)

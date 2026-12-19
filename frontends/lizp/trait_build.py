@@ -3,12 +3,17 @@
 from dataclasses import dataclass, replace
 from tools.bvm_package import SleepContract, validate_sleep_contract
 
+from . import facts as _facts
 from .macros import head
 from .native_build import (
     Manifest, ManifestError, _report_json, _symbol, _uint, _unqualified,
     Output, parse_binding_forms, read_source, _source_signatures, write_outputs,
 )
 from .native_libraries import LIBRARIES
+from .options import (
+    BEHAVIOR_OPTIONS, BEHAVIOR_REQUIRED, MSLEEP_OPTIONS, PACKAGE_VERSIONS, TRAIT_OPTIONS,
+    TRAIT_REQUIRED,
+)
 from .ir import Scalar
 from .package import emit_package
 from .reader import Diagnostic, ListNode, Literal, Span, Symbol, read
@@ -61,8 +66,9 @@ def read_trait(path):
         raise Diagnostic("expected exactly one (vm-trait NAME ...) declaration", forms[1].span)
     form = forms[0]
     name = _name(form.items[1], "trait name")
-    fields, natives = _options(form.items[2:], {":id", ":input", ":result", ":libraries", ":msleep"},
-                               {":id", ":input", ":result"}, form)
+    if (recorder := _facts.active()) is not None:
+        recorder.traits[name] = form.items[1].span
+    fields, natives = _options(form.items[2:], TRAIT_OPTIONS, TRAIT_REQUIRED, form)
     _uint(fields[":id"], 0xFFFFFFFF, "interface ID", 1)
     for key in (":input", ":result"):
         if _symbol(fields[key], "u32") not in ("u32", "type.u32"):
@@ -128,8 +134,7 @@ def read_trait(path):
         node = fields[":msleep"]
         if not isinstance(node, ListNode):
             raise Diagnostic(":msleep requires a complete option tuple", node.span)
-        options, children = _options(node.items, {":id", ":max-call-ms", ":max-invocation-ms"},
-                                     {":id", ":max-call-ms", ":max-invocation-ms"}, form)
+        options, children = _options(node.items, MSLEEP_OPTIONS, MSLEEP_OPTIONS, form)
         if children:
             raise Diagnostic(":msleep permits only its three options", node.span)
         sleep = SleepContract(
@@ -140,6 +145,9 @@ def read_trait(path):
             validate_sleep_contract(sleep)
         except ValueError as exc:
             raise Diagnostic(str(exc), node.span) from exc
+    if (recorder := _facts.active()) is not None:
+        for descriptor in manifest.natives:
+            recorder.native(descriptor)
     return Trait(name, manifest, sleep)
 
 
@@ -158,12 +166,11 @@ def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"
         name = _name(form.items[1], "behavior name")
         if name in behaviors:
             raise Diagnostic(f"duplicate behavior name: {name}", form.items[1].span)
-        fields, body = _options(form.items[2:], {":requires", ":input", ":package-version"},
-                                {":requires", ":input"}, form)
+        fields, body = _options(form.items[2:], BEHAVIOR_OPTIONS, BEHAVIOR_REQUIRED, form)
         if ":package-version" in fields:
             version = fields[":package-version"]
             if (not isinstance(version, Literal) or type(version.value) is not int or
-                    version.value not in (1, 2)):
+                    version.value not in PACKAGE_VERSIONS):
                 raise Diagnostic(":package-version requires integer literal 1 or 2", version.span)
         _name(fields[":requires"], "required trait")
         _name(fields[":input"], "input binding")

@@ -2,7 +2,9 @@
 
 ``check`` runs the same option validation and compilation as ``lizpc`` and
 returns its first error and its warnings. Compilation stops at the first
-error, so at most one error is reported. Source offsets count Unicode code
+error, so at most one error is reported. ``inspect`` also returns an ``Index``
+of what the compiler resolved before it stopped: native declarations, file
+scopes, references, macros and traits. Source offsets count Unicode code
 points, as Python string indices do.
 """
 
@@ -12,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import facts as _facts
 from .cli import analyze, make_parser
 from .native_build import source_overrides
 from .reader import Diagnostic, Span
@@ -37,6 +40,53 @@ class Issue:
     code: str | None = None
     location: Location | None = None
     trace: tuple[Location, ...] = ()
+
+
+@dataclass(frozen=True)
+class NativeInfo:
+    """A native export: signature, effects, binding and where it is declared."""
+
+    name: str
+    id: int
+    args: tuple[str, ...]
+    result: str | None
+    effects: str
+    binding: str | None = None
+    c_function: str | None = None
+    library: str | None = None
+    declaration: Location | None = None
+    name_location: Location | None = None
+
+
+@dataclass(frozen=True)
+class ScopeInfo:
+    """One source file's imports, ``as`` aliases and ``use``-exposed short names."""
+
+    imports: frozenset[str]
+    aliases: Mapping[str, str]
+    alias_locations: Mapping[str, Location]
+    exposed: Mapping[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class Reference:
+    """A resolved name occurrence. ``kind`` is native, constant, local or function."""
+
+    location: Location
+    kind: str
+    name: str
+    target: Location | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
+class Index:
+    natives: Mapping[str, NativeInfo]
+    namespaces: frozenset[str]
+    scopes: Mapping[str, ScopeInfo]
+    references: tuple[Reference, ...]
+    macros: Mapping[str, Location]
+    traits: Mapping[str, Location]
 
 
 class UsageError(Exception):
@@ -86,7 +136,45 @@ def check(arguments: Sequence[str], *, directory: str | Path,
     ``overrides`` maps file paths to unsaved text that replaces the file's
     contents. ``--out-dir`` is accepted and ignored: nothing is written.
     """
+    return _run(arguments, Path(directory), overrides)
+
+
+def inspect(arguments: Sequence[str], *, directory: str | Path,
+            overrides: Mapping[str, str] | None = None) -> tuple[tuple[Issue, ...], Index]:
+    """Like ``check``, and also index what was resolved before any error."""
     directory = Path(directory)
+    with _facts.recording() as facts:
+        issues = _run(arguments, directory, overrides)
+    return issues, _index(directory, facts)
+
+
+def _maybe(directory: Path, span: Span | None) -> Location | None:
+    return None if span is None else _location(directory, span)
+
+
+def _index(directory: Path, facts: _facts.Facts) -> Index:
+    natives = {
+        name: NativeInfo(fact.name, fact.id, fact.args, fact.result, fact.effects,
+                         fact.binding, fact.c_function, fact.library,
+                         _maybe(directory, fact.declaration), _maybe(directory, fact.name_span))
+        for name, fact in sorted(facts.natives.items())}
+    scopes = {
+        _location(directory, Span(file, 0, 0, 1, 1)).file: ScopeInfo(
+            frozenset(scope.imports), dict(scope.aliases),
+            {alias: _location(directory, span) for alias, span in scope.alias_spans.items()},
+            dict(scope.exposed))
+        for file, scope in facts.scopes.items()}
+    references = tuple(
+        Reference(_location(directory, ref.span), ref.kind, ref.name,
+                  _maybe(directory, ref.target), ref.detail)
+        for ref in facts.references)
+    return Index(natives, frozenset(facts.namespaces), scopes, references,
+                 {name: _location(directory, span) for name, span in facts.macros.items()},
+                 {name: _location(directory, span) for name, span in facts.traits.items()})
+
+
+def _run(arguments: Sequence[str], directory: Path,
+         overrides: Mapping[str, str] | None) -> tuple[Issue, ...]:
     parser = make_parser(_Parser)
     try:
         args = parser.parse_args(list(arguments))

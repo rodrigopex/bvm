@@ -1,0 +1,38 @@
+"""Keyword options of declaration forms, shared by the parsers and editor tooling.
+
+The parsers validate against these tables, so editor completion offers exactly
+what the compiler accepts. Order is significant where error messages list
+choices.
+"""
+
+from .ir import Effects, Profile
+
+EFFECTS = {effect.name.lower().replace("_", "-"): effect for effect in Effects}
+PROFILES = {profile.name.lower(): profile for profile in Profile}
+BINDING_KINDS = {"adapter": "adapter", "frame": "frame"}
+NATIVE_KINDS = ("native.function",)
+
+# (native name (args) result c-function :id ID :effects E :binding K)
+NATIVE_OPTIONS = frozenset((":id", ":effects", ":binding"))
+# (defnative name :args (...) :returns T :c-function f :effects E :binding K [:id ID] [:kind K])
+DEFNATIVE_OPTIONS = NATIVE_OPTIONS | {":kind", ":args", ":returns", ":c-function"}
+DEFNATIVE_REQUIRED = frozenset((":args", ":returns", ":c-function", ":effects", ":binding"))
+
+TRAIT_OPTIONS = frozenset((":id", ":input", ":result", ":libraries", ":msleep"))
+TRAIT_REQUIRED = frozenset((":id", ":input", ":result"))
+MSLEEP_OPTIONS = frozenset((":id", ":max-call-ms", ":max-invocation-ms"))
+
+BEHAVIOR_OPTIONS = frozenset((":requires", ":input", ":package-version"))
+BEHAVIOR_REQUIRED = frozenset((":requires", ":input"))
+PACKAGE_VERSIONS = (1, 2)
+
+# Units match bvm_vm_config, including scratch bytes and per-bank binding slots.
+# A minimal u32 echo package is a 50-byte header, 15-byte entry and HALT;
+# its scratch quota is 2*1 + 1*(4+1) + 1 = 8 bytes (package-v1 formula).
+VM_LIMITS = {
+    ":stack-cells": (65534, 1), ":data-cells": (65535, 0),
+    ":binding-slots": (65535, 0), ":scratch-bytes": (0xFFFFFFFF, 8),
+    ":package-bytes": (0xFFFFFFFF, 66), ":fuel": (65535, 1),
+}
+VM_FLAGS = frozenset((":sealed", ":implements", ":preload", ":allow-msleep"))
+VM_OPTIONS = frozenset(VM_LIMITS) | VM_FLAGS
