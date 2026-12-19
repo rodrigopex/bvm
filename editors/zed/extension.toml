@@ -1,0 +1,17 @@
+id = "lizp"
+name = "Lizp"
+version = "0.1.0"
+schema_version = 1
+authors = ["Rodrigo Peixoto"]
+description = "Lizp (BVM behavior language) support: highlighting and the in-tree Python language server"
+repository = "https://github.com/rodrigopex/bvm"
+
+# Lizp reuses the Common Lisp grammar; Lizp-specific highlighting lives in
+# languages/lizp/*.scm. Pinned by commit.
+[grammars.commonlisp]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-commonlisp"
+rev = "32323509b3d9fe96607d151c2da2c9009eb13a2f"
+
+[language_servers.lizp-lsp]
+name = "Lizp Language Server"
+languages = ["Lizp"]
