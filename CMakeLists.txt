@@ -495,6 +495,19 @@ if(BUILD_TESTING)
              COMMAND "${Python3_EXECUTABLE}" -B
                      "${PROJECT_SOURCE_DIR}/tests/test_lizp_commands.py"
                      "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}/lizp-commands")
+    add_test(NAME lizp_lsp_syntax
+             COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+                     frontends.lizp.tests.test_lsp_syntax)
+    # The language server protocol test needs pygls (frontends/lizp/lsp/requirements.txt);
+    # point BVM_LSP_PYTHON at an interpreter that has it. Without pygls it is skipped.
+    set(BVM_LSP_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
+        "Python with pygls for the Lizp language server test")
+    add_test(NAME lizp_lsp
+             COMMAND "${BVM_LSP_PYTHON}" -B
+                     "${PROJECT_SOURCE_DIR}/frontends/lizp/lsp/tests/test_server.py")
+    set_tests_properties(lizp_lsp_syntax lizp_lsp PROPERTIES
+                         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(lizp_lsp PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME admission_conformance
              COMMAND "${Python3_EXECUTABLE}" -B
                      "${PROJECT_SOURCE_DIR}/tests/test_admission_conformance.py"
