@@ -740,8 +740,12 @@ Compiler output, the ISA and package formats do not change.
 | **T1.3 — server** | `frontends/lizp/lsp/` (pygls) launched by `tools/lizp-lsp`: syntax diagnostics, highlighting, folding and outline as you type; `check` on save; no-context fallback | Client tests for syntax, semantic, warning, multi-file and position-encoding cases; frontend tests still pass without pygls |
 | **T1.4 — Zed** | `editors/zed/` extension: existing Common Lisp tree-sitter grammar (Scheme as fallback) pinned by commit, Lizp queries, Rust/WASM launcher for the Python server | Pinned grammar parses every repository `.lizp` file without error nodes, or limits are recorded; manual smoke test on the msleep sample |
 | **T1.5 — docs** | Editor setup in the READMEs | Docs match the shipped behavior |
+| **T1.6a — compiler facts** | `analysis.inspect()` returns `check()`'s issues plus an index: native signatures and declarations, file scopes and aliases, resolved references, macros, traits. Declaration options move to shared tables in `frontends/lizp/options.py` | Compiler outputs byte-identical; index and option-table tests |
 
-Deferred: multi-error recovery in the compiler, VS Code, Neovim and Helix
+Deferred: editor navigation (completion, hover, go-to-definition, signature
+help) and live semantic checks while typing. The language is still
+changing, so the server keeps to the minimum until it settles; the T1.6a
+index is the base those features will use. Also deferred: multi-error recovery in the compiler, VS Code, Neovim and Helix
 support, a dedicated Lizp tree-sitter grammar, and host CTest build context.
 
 ### Track T1 validation — 2026-12-19
@@ -776,8 +780,15 @@ quasiquote, splice, `#x-1F`, `:type`, `nil`, `t` and `&feat.eth`, every
 construct gets the intended node and final capture. `defmacro` and `defun`
 are Common Lisp `defun` nodes, which the outline query handles.
 
-**Open T1.4 gate:** the manual Zed smoke test on the msleep sample has not
-run. Do not claim behavior inside Zed until it passes.
+T1.4 manual Zed smoke: the maintainer reported the server running in Zed on
+the msleep sample, with diagnostics shown. Zed must start the server with a
+Python that has the pinned requirements (`lsp.lizp-lsp.binary` setting).
+
+T1.6a: frontend unittest discovery passed 198/198. Host CTest passed 41/41
+in Release, and also with `BVM_SANITIZERS=ON` plus `BVM_LSP_PYTHON`
+(`lizp_lsp` Passed). The outputs, stderr and exit status of all 135 Zephyr
+`lizpc` invocations, and all 81 host CTest artifacts, were byte-identical
+to the pre-change baseline.
 
 ## Cross-phase tracking
 
