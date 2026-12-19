@@ -1,13 +1,12 @@
 """Host-only portable behavior selection over the existing package pipeline."""
 
 from dataclasses import dataclass, replace
-from pathlib import Path
 from tools.bvm_package import SleepContract, validate_sleep_contract
 
 from .macros import head
 from .native_build import (
     Manifest, ManifestError, _report_json, _symbol, _uint, _unqualified,
-    parse_binding_forms, read_source, _source_signatures,
+    Output, parse_binding_forms, read_source, _source_signatures, write_outputs,
 )
 from .native_libraries import LIBRARIES
 from .ir import Scalar
@@ -242,12 +241,19 @@ def compile_trait_behavior(source, trait, *, behavior_name=None, tier="builtins"
 
 
 def build_trait(source, output_dir, *, trait_path, behavior_name=None, tier="builtins"):
+    outputs, warnings = analyze_trait(
+        source, trait_path=trait_path, behavior_name=behavior_name, tier=tier)
+    write_outputs(output_dir, outputs)
+    return warnings
+
+
+def analyze_trait(source, *, trait_path, behavior_name=None,
+                  tier="builtins") -> tuple[tuple[Output, ...], object]:
+    """Run every check of build_trait() and return its files without writing them."""
     compiled, warnings = compile_trait_behavior(
         source, read_trait(trait_path), behavior_name=behavior_name, tier=tier)
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "package.bvmp").write_bytes(compiled.data)
-    (output / "package.inc").write_text(
-        ", ".join(f"0x{byte:02x}" for byte in compiled.data) + "\n", encoding="ascii")
-    (output / "resources.json").write_bytes(_report_json(compiled))
-    return warnings
+    return ((
+        ("package.bvmp", compiled.data, None),
+        ("package.inc", ", ".join(f"0x{byte:02x}" for byte in compiled.data) + "\n", "ascii"),
+        ("resources.json", _report_json(compiled), None),
+    ), warnings)

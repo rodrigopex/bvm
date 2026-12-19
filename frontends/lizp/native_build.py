@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -145,8 +149,42 @@ class Manifest:
     natives: tuple[NativeDescriptor, ...]
 
 
+# Unsaved editor text, keyed by real path. Set only through source_overrides().
+_SOURCE_OVERRIDES: ContextVar[Mapping[str, str] | None] = ContextVar(
+    "lizp_source_overrides", default=None)
+
+# One generated file: name, content, and text encoding (None for bytes).
+Output = tuple[str, "str | bytes", "str | None"]
+
+
+@contextmanager
+def source_overrides(texts: Mapping[str, str]) -> Iterator[None]:
+    """Make read_source return these texts for their paths in this context only."""
+    token = _SOURCE_OVERRIDES.set({os.path.realpath(path): text for path, text in texts.items()})
+    try:
+        yield
+    finally:
+        _SOURCE_OVERRIDES.reset(token)
+
+
+def write_outputs(output_dir: str | Path, outputs: tuple[Output, ...]) -> None:
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    for name, content, encoding in outputs:
+        if encoding is None:
+            (output / name).write_bytes(content)
+        else:
+            (output / name).write_text(content, encoding=encoding)
+
+
 def read_source(path: str | Path) -> str:
     limit = Limits().source_bytes
+    overrides = _SOURCE_OVERRIDES.get()
+    text = overrides.get(os.path.realpath(path)) if overrides else None
+    if text is not None:
+        if len(text) > limit or len(text.encode("utf-8")) > limit:
+            raise ManifestError("reader source size limit exceeded")
+        return text
     with open(path, "rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -791,6 +829,18 @@ def build(source_path: str | Path, declarations: str,
           output_dir: str | Path, tier: str = "builtins", *,
           embedded_instance: str | None = None, grants: tuple[int, ...] = (),
           trusted_embedded: bool = False):
+    outputs, warnings = analyze_build(
+        source_path, declarations, tier, embedded_instance=embedded_instance,
+        grants=grants, trusted_embedded=trusted_embedded)
+    write_outputs(output_dir, outputs)
+    return warnings
+
+
+def analyze_build(source_path: str | Path, declarations: str,
+                  tier: str = "builtins", *,
+                  embedded_instance: str | None = None, grants: tuple[int, ...] = (),
+                  trusted_embedded: bool = False) -> tuple[tuple[Output, ...], list]:
+    """Run every check of build() and return its files without writing them."""
     if trusted_embedded and embedded_instance is None:
         raise ManifestError("--trusted-embedded requires --embedded-instance")
     declarations = _declaration_include(declarations)
@@ -845,22 +895,22 @@ def build(source_path: str | Path, declarations: str,
     elif grants:
         raise ManifestError("--grant requires --embedded-instance")
     header, c_source = generate_c(manifest, declarations, embedded=embedded, linked=linked)
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "package.bvmp").write_bytes(compiled.data)
-    (output / "package.inc").write_text(", ".join(f"0x{byte:02x}" for byte in compiled.data),
-                                         encoding="ascii")
-    (output / "resources.json").write_bytes(_report_json(compiled))
-    (output / "bvm_manifest.h").write_text(header, encoding="utf-8")
-    (output / "bvm_manifest.c").write_text(c_source, encoding="utf-8")
+    outputs: list[Output] = [
+        ("package.bvmp", compiled.data, None),
+        ("package.inc", ", ".join(f"0x{byte:02x}" for byte in compiled.data), "ascii"),
+        ("resources.json", _report_json(compiled), None),
+        ("bvm_manifest.h", header, "utf-8"),
+        ("bvm_manifest.c", c_source, "utf-8"),
+    ]
     if embedded_instance is not None:
         guard = embedded_instance.upper() + "_H"
         defines = "".join(f"#define {name} UINT32_C({ident})\n"
                           for name, ident in selectors.items())
         if defines:
             defines += "\n"
-        (output / f"{embedded_instance}.h").write_text(
+        outputs.append((
+            f"{embedded_instance}.h",
             f'#ifndef {guard}\n#define {guard}\n\n#include "bvm_behavior.h"\n\n'
             f"{defines}extern struct bvm_behavior {embedded_instance};\n\n#endif\n",
-            encoding="ascii")
-    return warnings
+            "ascii"))
+    return tuple(outputs), warnings

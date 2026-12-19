@@ -2,14 +2,13 @@
 
 from dataclasses import dataclass
 import json
-from pathlib import Path
 import re
 from tools.bvm_package import SleepContract
 
 from .macros import head
 from .native_build import (
-    Manifest, ManifestError, _declaration_include, _symbol,
-    _uint, generate_c, read_source,
+    Manifest, ManifestError, Output, _declaration_include, _symbol,
+    _uint, generate_c, read_source, write_outputs,
 )
 from .reader import Diagnostic, ListNode, Literal, Symbol, read
 
@@ -42,6 +41,11 @@ def machine_symbol(name):
 
 
 def build_access(sources, output_dir):
+    write_outputs(output_dir, analyze_access(sources))
+
+
+def analyze_access(sources) -> tuple[Output, ...]:
+    """Run every check of build_access() and return its file without writing it."""
     declarations = {}
     for source in sources:
         vm, name = machine_declaration(source)
@@ -60,9 +64,7 @@ def build_access(sources, output_dir):
         lines.extend((f"extern struct bvm_vm {symbol};",
                       f"#define LZ_VM_ACCESS_{name} (&{symbol})"))
     lines.append("#endif")
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "lz_vms.h").write_text("\n".join(lines) + "\n", encoding="ascii")
+    return (("lz_vms.h", "\n".join(lines) + "\n", "ascii"),)
 
 
 def _requirements(compiled):
@@ -203,6 +205,15 @@ def machine_resources(machine):
 
 def build_vm(source, output_dir, *, declarations=None, tier="builtins",
              trait_path=None, behavior_source=None):
+    outputs, warnings = analyze_vm(source, declarations=declarations, tier=tier,
+                                   trait_path=trait_path, behavior_source=behavior_source)
+    write_outputs(output_dir, outputs)
+    return warnings
+
+
+def analyze_vm(source, *, declarations=None, tier="builtins", trait_path=None,
+               behavior_source=None) -> tuple[tuple[Output, ...], tuple]:
+    """Run every check of build_vm() and return its files without writing them."""
     machine = read_machine(source, tier, trait_path=trait_path,
                            behavior_source=behavior_source)
     declarations = _declaration_include(declarations)
@@ -314,10 +325,9 @@ enum bvm_status {prefix}_run(void)
 }};
 struct bvm_vm {object_symbol} = {{.private_provision = &{prefix}_provision}};
 """)
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    (output / f"{prefix}.h").write_text(header, encoding="ascii")
-    (output / f"{prefix}.c").write_text("\n".join(lines), encoding="ascii")
-    (output / "vm_resources.json").write_text(
-        json.dumps(machine_resources(machine), indent=2, sort_keys=True) + "\n", encoding="ascii")
-    return machine.warnings
+    return ((
+        (f"{prefix}.h", header, "ascii"),
+        (f"{prefix}.c", "\n".join(lines), "ascii"),
+        ("vm_resources.json",
+         json.dumps(machine_resources(machine), indent=2, sort_keys=True) + "\n", "ascii"),
+    ), machine.warnings)

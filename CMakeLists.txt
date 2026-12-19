@@ -486,7 +486,10 @@ if(BUILD_TESTING)
     add_test(NAME lizp_package
              COMMAND "${Python3_EXECUTABLE}" -B -m unittest
                      frontends.lizp.tests.test_package)
-    set_tests_properties(lizp_frontend lizp_lowering lizp_package PROPERTIES
+    add_test(NAME lizp_analysis
+             COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+                     frontends.lizp.tests.test_analysis)
+    set_tests_properties(lizp_frontend lizp_lowering lizp_package lizp_analysis PROPERTIES
                          WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
     add_test(NAME admission_conformance
              COMMAND "${Python3_EXECUTABLE}" -B
