@@ -6,32 +6,18 @@ get_filename_component(BVM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(SETUP_FIXTURE "${BVM_ROOT}/tests/fixtures/native_setup")
-set(LIZP_DEPENDENCIES
-    "${BVM_ROOT}/tools/lizpc"
-    "${BVM_ROOT}/frontends/lizp/cli.py"
-    "${BVM_ROOT}/frontends/lizp/native_build.py"
-    "${BVM_ROOT}/frontends/lizp/ir.py"
-    "${BVM_ROOT}/frontends/lizp/lower.py"
-    "${BVM_ROOT}/frontends/lizp/macros.py"
-    "${BVM_ROOT}/frontends/lizp/package.py"
-    "${BVM_ROOT}/frontends/lizp/reader.py"
-    "${BVM_ROOT}/frontends/lizp/resolve.py"
-    "${BVM_ROOT}/tools/bvm_asm.py"
-    "${BVM_ROOT}/tools/bvm_package.py"
-    "${BVM_ROOT}/spec/isa-v0.json"
-    "${BVM_ROOT}/spec/package-v1.md")
+include("${BVM_ROOT}/cmake/bvm_lizpc.cmake")
 
 function(generate_setup source output_dir)
-    add_custom_command(
+    bvm_lizpc(
         OUTPUT "${output_dir}/package.bvmp" "${output_dir}/package.inc"
                "${output_dir}/resources.json" "${output_dir}/bvm_manifest.h"
                "${output_dir}/bvm_manifest.c"
-        COMMAND "${Python3_EXECUTABLE}" -B "${BVM_ROOT}/tools/lizpc"
-                "${source}" --emit package
-                --declarations sampling.h --out-dir "${output_dir}"
-        DEPENDS "${source}" "${SETUP_FIXTURE}/sampling.h" ${LIZP_DEPENDENCIES}
-        WORKING_DIRECTORY "${BVM_ROOT}"
-        VERBATIM)
+        ARGS "${source}" --emit package
+             --declarations sampling.h --out-dir "${output_dir}"
+        INPUTS "${source}"
+        DEPENDS "${SETUP_FIXTURE}/sampling.h" "${BVM_ROOT}/spec/package-v1.md"
+        WORKING_DIRECTORY "${BVM_ROOT}")
 endfunction()
 
 generate_setup("${SETUP_FIXTURE}/setup.lizp" "${GENERATED}")

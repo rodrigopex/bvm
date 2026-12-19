@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/bvm_lizpc.cmake")
+
 # Link the runtime once, independently of the number of behaviors.
 function(bvm_sample_runtime)
     get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ABSOLUTE)
@@ -26,21 +28,16 @@ function(bvm_sample_behavior name declarations)
     if(CONFIG_BVM_TRUSTED_EMBEDDED)
         set(deployment --trusted-embedded)
     endif()
-    file(GLOB lizp_modules CONFIGURE_DEPENDS "${root}/frontends/lizp/*.py")
-
     set(outputs "${generated}/bvm_manifest.c" "${generated}/bvm_manifest.h"
         "${generated}/package.inc" "${generated}/${instance}.h")
-    add_custom_command(
+    bvm_lizpc(
         OUTPUT ${outputs}
         BYPRODUCTS "${generated}/package.bvmp" "${generated}/resources.json"
-        COMMAND "${Python3_EXECUTABLE}" -B "${root}/tools/lizpc" "${source}"
-                --out-dir "${generated}" --declarations "${declarations}"
-                --embedded-instance "${instance}" ${deployment} ${grants}
-        DEPENDS "${source}" "${CMAKE_CURRENT_SOURCE_DIR}/${declarations}"
-                "${root}/tools/lizpc" ${lizp_modules} "${root}/tools/bvm_asm.py"
-                "${root}/tools/bvm_package.py" "${root}/spec/isa-v0.json"
-        WORKING_DIRECTORY "${root}"
-        VERBATIM)
+        ARGS "${source}" --out-dir "${generated}" --declarations "${declarations}"
+             --embedded-instance "${instance}" ${deployment} ${grants}
+        INPUTS "${source}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${declarations}"
+        WORKING_DIRECTORY "${root}")
     add_custom_target(bvm_sample_${name}_artifacts DEPENDS ${outputs})
     add_dependencies(app bvm_sample_${name}_artifacts)
     target_sources(app PRIVATE "${generated}/bvm_manifest.c")
