@@ -769,13 +769,15 @@ T1.4 Zed: the extension's Rust tests passed 4/4, and it builds for
 field and token named in its queries exists in the pinned grammar's
 `node-types.json`.
 
-**Open T1.4 gates:**
-- Parsing every repository `.lizp` file with the pinned grammar has not run.
-  Doing that locally means compiling and running the downloaded grammar, which
-  needs maintainer approval.
-- The manual Zed smoke test on the msleep sample has not run.
+The pinned grammar was compiled locally with maintainer approval, using
+tree-sitter CLI 0.24.5. It parsed all 64 tracked `.lizp` files with no
+errors. All four query files compile against it. On a sample with
+quasiquote, splice, `#x-1F`, `:type`, `nil`, `t` and `&feat.eth`, every
+construct gets the intended node and final capture. `defmacro` and `defun`
+are Common Lisp `defun` nodes, which the outline query handles.
 
-Do not claim Zed highlighting quality until both pass.
+**Open T1.4 gate:** the manual Zed smoke test on the msleep sample has not
+run. Do not claim behavior inside Zed until it passes.
 
 ## Cross-phase tracking
 
