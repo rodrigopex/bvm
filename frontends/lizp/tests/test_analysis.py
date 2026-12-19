@@ -7,7 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from frontends.lizp.analysis import Issue, Location, check
+from frontends.lizp import facts, options
+from frontends.lizp.analysis import Issue, Location, check, inspect
 from frontends.lizp.reader import Diagnostic, Limits, read, scan
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -195,6 +196,137 @@ class CheckTest(unittest.TestCase):
         self.assertEqual((issue.severity, issue.message), ("error", "defnative requires :id"))
         self.assertEqual(issue.location.file, str(hello))
         self.assertNothingWritten()
+
+
+class InspectTest(unittest.TestCase):
+    """Compiler facts for navigation (track T1.6a)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "never-created"
+        self.policy = str(MSLEEP / "policy.lizp")
+        self.trait = str(MSLEEP / "sleepy.lizp")
+
+    def refs(self, index, line):
+        return {(r.location.column, r.kind, r.name): r for r in index.references
+                if r.location.file == self.policy and r.location.line == line}
+
+    def test_msleep_catalog(self):
+        issues, index = inspect(msleep_args(self.out), directory=ROOT)
+        self.assertEqual(issues, check(msleep_args(self.out), directory=ROOT))
+        self.assertEqual(sorted(index.natives), ["app.duration", "app.remaining", "zephyr.msleep"])
+        duration = index.natives["app.duration"]
+        self.assertEqual((duration.id, duration.args, duration.result, duration.effects,
+                          duration.binding, duration.c_function),
+                         (1, ("u32",), "i32", "nonblocking", "adapter", "app_duration"))
+        self.assertIsNone(index.natives["app.remaining"].result)
+        self.assertEqual(index.natives["zephyr.msleep"].effects, "may-block")
+        self.assertTrue({"app", "zephyr"} <= index.namespaces)
+        self.assertEqual(index.traits["sleepy"].file, self.trait)
+        self.assertFalse(self.out.exists())
+
+    def test_declaration_location_is_in_the_trait_file(self):
+        _, index = inspect(msleep_args(self.out), directory=ROOT)
+        name = index.natives["app.duration"].name_location
+        self.assertEqual((name.file, name.line, name.column), (self.trait, 4, 14))
+        text = Path(self.trait).read_text(encoding="utf-8")
+        self.assertEqual(text[name.start:name.end], "app.duration")
+        declaration = index.natives["app.duration"].declaration
+        self.assertTrue(text[declaration.start:declaration.end].startswith("(defnative app.duration"))
+        ref = self.refs(index, 3)[(29, "native", "app.duration")]
+        self.assertEqual(ref.target, name)
+
+    def test_alias_resolves_to_canonical_name(self):
+        _, index = inspect(msleep_args(self.out), directory=ROOT)
+        scope = index.scopes[self.policy]
+        self.assertEqual(scope.aliases, {"z": "zephyr"})
+        self.assertIn("zephyr", scope.imports)
+        self.assertEqual(scope.alias_locations["z"].line, 1)
+        ref = self.refs(index, 3)[(19, "native", "zephyr.msleep")]
+        self.assertEqual(ref.location.end - ref.location.start, len("z.msleep"))
+
+    def test_local_references_point_at_their_binding(self):
+        _, index = inspect(msleep_args(self.out), directory=ROOT)
+        uses = [r for r in index.references if r.kind == "local" and r.name == "n"]
+        self.assertEqual([(r.location.line, r.location.column) for r in uses], [(3, 42), (4, 3)])
+        self.assertTrue(all(r.target == uses[0].target and r.target.line == 2 for r in uses))
+
+    def test_partial_index_survives_a_later_error(self):
+        text = Path(self.policy).read_text(encoding="utf-8").replace("z.msleep", "z.nosleep")
+        issues, index = inspect(msleep_args(self.out), directory=ROOT,
+                                overrides={self.policy: text})
+        self.assertEqual(issues[0].message, "unknown fixture export: zephyr.nosleep")
+        self.assertIn("app.duration", index.natives)
+        self.assertEqual(index.scopes[self.policy].aliases, {"z": "zephyr"})
+        self.assertIn((4, "native", "app.remaining"), self.refs(index, 3))
+
+    def test_override_text_is_indexed(self):
+        text = Path(self.policy).read_text(encoding="utf-8").replace(
+            "(import zephyr as z)", "(import zephyr as zz)").replace("z.msleep", "zz.msleep")
+        issues, index = inspect(msleep_args(self.out), directory=ROOT,
+                                overrides={self.policy: text})
+        self.assertEqual([i.severity for i in issues], ["warning"])
+        self.assertEqual(index.scopes[self.policy].aliases, {"zz": "zephyr"})
+
+    def test_recording_is_scoped_to_the_call(self):
+        inspect(msleep_args(self.out), directory=ROOT)
+        self.assertIsNone(facts.active())
+
+    def test_usage_error_gives_an_empty_index(self):
+        issues, index = inspect(["--no-such-option"], directory=ROOT)
+        self.assertEqual(issues[0].severity, "error")
+        self.assertEqual((dict(index.natives), index.references), ({}, ()))
+
+
+class OptionTablesTest(unittest.TestCase):
+    """The parsers accept exactly the shared option tables."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "never-created"
+
+    def first_error(self, trait_text=None, policy_text=None):
+        overrides = {}
+        if trait_text is not None:
+            overrides[str(MSLEEP / "sleepy.lizp")] = trait_text
+        if policy_text is not None:
+            overrides[str(MSLEEP / "policy.lizp")] = policy_text
+        issues = check(msleep_args(self.out), directory=ROOT, overrides=overrides)
+        errors = [i for i in issues if i.severity == "error"]
+        return errors[0].message if errors else None
+
+    def test_required_options_are_allowed_options(self):
+        self.assertLessEqual(options.DEFNATIVE_REQUIRED, options.DEFNATIVE_OPTIONS)
+        self.assertLessEqual(options.NATIVE_OPTIONS, options.DEFNATIVE_OPTIONS)
+        self.assertLessEqual(options.TRAIT_REQUIRED, options.TRAIT_OPTIONS)
+        self.assertLessEqual(options.BEHAVIOR_REQUIRED, options.BEHAVIOR_OPTIONS)
+        self.assertTrue(set(options.VM_LIMITS).isdisjoint(options.VM_FLAGS))
+        self.assertIn("may-block", options.EFFECTS)
+
+    def test_unknown_options_are_rejected_everywhere(self):
+        trait = (MSLEEP / "sleepy.lizp").read_text(encoding="utf-8")
+        policy = (MSLEEP / "policy.lizp").read_text(encoding="utf-8")
+        self.assertIsNone(self.first_error())
+        self.assertIn(":bogus", self.first_error(
+            trait_text=trait.replace(":result u32", ":result u32 :bogus 1")))
+        self.assertIn(":bogus", self.first_error(
+            trait_text=trait.replace(":max-call-ms 1000", ":max-call-ms 1000 :bogus 1")))
+        self.assertIn(":bogus", self.first_error(
+            trait_text=trait.replace(":binding adapter)", ":binding adapter :bogus 1)", 1)))
+        self.assertIsNotNone(self.first_error(
+            policy_text=policy.replace(":package-version 2", ":package-version 2 :bogus 1")))
+
+    def test_every_effect_and_binding_value_is_accepted(self):
+        trait = (MSLEEP / "sleepy.lizp").read_text(encoding="utf-8")
+        for effect in options.EFFECTS:
+            for binding in options.BINDING_KINDS:
+                text = trait.replace(":effects nonblocking :binding adapter)",
+                                     f":effects {effect} :binding {binding})", 1)
+                message = self.first_error(trait_text=text)
+                self.assertFalse(message and ("effects" in message or "binding kind" in message),
+                                 (effect, binding, message))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Mapping
 
+from . import facts as _facts
 from .ir import (
     Behavior, Cell, Effects, Entry, Instruction, Lowered, Native, Op, Profile,
     Scalar, Slot,
@@ -130,6 +131,35 @@ class _Routine:
     span: Span
     body: _Expr | None = None
     active: bool = False
+
+
+def _record_local(node, binding) -> None:
+    recorder = _facts.active()
+    if recorder is not None and isinstance(node, Symbol):
+        recorder.reference(node.span, "local", node.name, binding.span)
+
+
+def _record_export(span, name, export) -> None:
+    recorder = _facts.active()
+    if recorder is None:
+        return
+    if isinstance(export, ConstantExport):
+        recorder.reference(span, "constant", export.name, None,
+                           f"{export.cell.type.value.removeprefix('type.')} = {export.cell.value}")
+    else:
+        fact = recorder.natives.get(export.name)
+        recorder.reference(span, "native", export.name, fact.name_span if fact else None)
+
+
+def _record_scope(filename, scope, expander) -> None:
+    recorder = _facts.active()
+    if recorder is None:
+        return
+    recorder.scopes[filename] = _facts.ScopeFact(
+        set(scope.imports), dict(scope.aliases), dict(scope.alias_spans),
+        {short: tuple(sorted(names)) for short, names in scope.exposed.items()})
+    for name, span in expander.macro_definitions():
+        recorder.macros.setdefault(name, span)
 
 
 def _span(node, enclosing=None):
@@ -350,6 +380,7 @@ class _Compiler:
             if initializer and name in self.state_names and name not in env:
                 raise Diagnostic("state reads are not allowed in a persistent initializer", span)
             if name in env:
+                _record_local(node, env[name])
                 return _Expr("load", env[name].type, span, data=env[name])
             if isinstance(name, FreshIdentity):
                 raise Diagnostic("unbound fresh identifier", span)
@@ -360,6 +391,7 @@ class _Compiler:
                 raise Diagnostic(f"not a supported scalar value: {name}", span)
             else:
                 export = self.scope.resolve(name, span)
+                _record_export(node.span, name, export)
                 if not isinstance(export, ConstantExport):
                     raise Diagnostic(f"native export is not a scalar value: {export.name}", span)
                 cell = export.cell
@@ -405,6 +437,7 @@ class _Compiler:
             if name not in env:
                 raise Diagnostic("unknown assignment target", target_span)
             binding = env[name]
+            _record_local(args[0], binding)
             value = child(args[1])
             value.type.equal(binding.type, value.span)
             return _Expr("setf", binding.type, span, (value,), (binding, target_span))
@@ -454,6 +487,9 @@ class _Compiler:
             raise Diagnostic("calls are not allowed in a persistent initializer", span)
         if op in self.functions:
             function = self.functions[op]
+            recorder = _facts.active()
+            if recorder is not None:
+                recorder.reference(node.items[0].span, "function", op, function.span)
             arity(len(function.params))
             self._check_routine(function, span)
             values = tuple(child(arg) for arg in args)
@@ -461,6 +497,7 @@ class _Compiler:
                 value.type.require(param.type.root().choices, value.span)
             return _Expr("inline", _fixed(function.body.concrete), span, values, function)
         export = self.scope.resolve(op, span)
+        _record_export(node.items[0].span, op, export)
         if not isinstance(export, Native):
             raise Diagnostic(f"fixture constant is not callable: {export.name}", span)
         arity(len(export.args))
@@ -762,6 +799,7 @@ def _lower_files(files, fixtures, interfaces, tier, limits):
         forms = expander.expand(source_forms)
         scope = FileScope(catalog, (f for f in forms if head(f) in ("import", "use")))
         scope.check_macro_names(expander.macro_definitions())
+        _record_scope(filename, scope, expander)
         for form in forms:
             if head(form) in ("import", "use"):
                 continue

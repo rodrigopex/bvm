@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from typing import Iterable
 
+from . import facts as _facts
 from .ir import Cell, Effects, Native, Profile, Scalar
 from .macros import head
 from .reader import Diagnostic, ListNode, Span, Symbol, SYMBOL, read
@@ -145,6 +146,11 @@ class Catalog:
         self.intrinsic_libraries = dict(fixtures.intrinsic_libraries)
         self.namespaces.update(self.intrinsic_libraries.values())
         self.roots = {name.split(".")[0] for name in self.namespaces}
+        recorder = _facts.active()
+        if recorder is not None:
+            recorder.namespaces |= self.namespaces
+            for native in fixtures.natives:
+                recorder.native(native)
 
 
 def builtin(name: str) -> str | None:
@@ -166,6 +172,7 @@ class FileScope:
         self.catalog = catalog
         self.imports = {"type"}
         self.aliases: dict[str, str] = {}
+        self.alias_spans: dict[str, Span] = {}
         self.exposed: dict[str, dict[str, Native | ConstantExport]] = {}
         uses = []
         for form in directives:
@@ -190,6 +197,7 @@ class FileScope:
                         self.aliases.get(alias.name, ns.name) != ns.name):
                     raise Diagnostic(f"conflicting or reserved alias: {alias.name}", alias.span)
                 self.aliases[alias.name] = ns.name
+                self.alias_spans.setdefault(alias.name, alias.span)
         used = set()
         for use in uses:
             ns = self.canonical(use.name)

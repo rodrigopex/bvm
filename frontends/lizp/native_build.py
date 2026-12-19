@@ -13,9 +13,14 @@ from pathlib import Path
 
 from tools import bvm_package
 
-from .ir import Effects, Native, Profile, Scalar
+from .ir import Native, Profile, Scalar
 from .lower import lower_forms, lower_sources
+from . import facts as _facts
 from .macros import head
+from .options import (
+    BINDING_KINDS, DEFNATIVE_OPTIONS, DEFNATIVE_REQUIRED, EFFECTS, NATIVE_KINDS,
+    NATIVE_OPTIONS, PROFILES,
+)
 from .package import emit_package
 from .reader import Diagnostic, Limits, ListNode, Literal, Symbol, read
 from .resolve import EntryBinding, FixtureExports, FixtureInterface, RESERVED_NAMES, TYPE_NAMES
@@ -23,8 +28,8 @@ from .resolve import EntryBinding, FixtureExports, FixtureInterface, RESERVED_NA
 MAX_NAME_LENGTH = 256
 MAX_NAMESPACE_SEGMENTS = 16
 
-_EFFECTS = {effect.name.lower().replace("_", "-"): effect for effect in Effects}
-_PROFILES = {profile.name.lower(): profile for profile in Profile}
+_EFFECTS = EFFECTS
+_PROFILES = PROFILES
 _SEGMENT = re.compile(r"[a-z][a-z0-9_-]*\Z", re.ASCII)
 _C_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*\Z", re.ASCII)
 _C_KEYWORDS = frozenset("""
@@ -276,12 +281,12 @@ def _entry_descriptor(form):
 
 def _native_fields(form, infer_native_ids):
     keyword_form = head(form) == "defnative"
-    allowed = {":id", ":effects", ":binding"}
+    allowed = NATIVE_OPTIONS
     if keyword_form:
         if len(form.items) < 2 or len(form.items) % 2:
             raise Diagnostic("expected (defnative name keyword value ...)", form.span)
         _, name, *options = form.items
-        allowed |= {":kind", ":args", ":returns", ":c-function"}
+        allowed = DEFNATIVE_OPTIONS
     else:
         if len(form.items) != 11 and not (infer_native_ids and len(form.items) == 9):
             id_option = "[:id id]" if infer_native_ids else ":id id"
@@ -298,13 +303,13 @@ def _native_fields(form, infer_native_ids):
     if keyword_form:
         if ":kind" in fields:
             node = fields[":kind"]
-            if _symbol(node, "a native kind") != "native.function":
+            if _symbol(node, "a native kind") not in NATIVE_KINDS:
                 raise Diagnostic("defnative supports only :kind native.function", node.span)
     for key in fields:
         if key not in allowed:
             raise Diagnostic(f"unknown or duplicate native option: {key}", form.span)
     if keyword_form:
-        required = {":args", ":returns", ":c-function", ":effects", ":binding"}
+        required = set(DEFNATIVE_REQUIRED)
         if not infer_native_ids:
             required.add(":id")
         missing = required - fields.keys()
@@ -359,6 +364,7 @@ def parse_binding_forms(text, forms, *, infer_default=False, infer_native_ids=Fa
         if head(form) not in native_forms:
             continue
         name, args, result, symbol, fields = _native_fields(form, infer_native_ids)
+        name_node = name
         # Zero is an internal placeholder until all explicit IDs are known.
         ident = 0
         if ":id" in fields:
@@ -380,7 +386,7 @@ def parse_binding_forms(text, forms, *, infer_default=False, infer_native_ids=Fa
         native_names.add(name)
         args, result = native_signature(args, result)
         effects = _choice(fields[":effects"], _EFFECTS, "native effects")
-        kind = _choice(fields[":binding"], {"adapter": "adapter", "frame": "frame"}, "binding kind")
+        kind = _choice(fields[":binding"], BINDING_KINDS, "binding kind")
         _symbol(symbol, "a C function name")
         symbol = text[symbol.span.start:symbol.span.end]
         if (not _C_IDENTIFIER.fullmatch(symbol)
@@ -403,6 +409,8 @@ def parse_binding_forms(text, forms, *, infer_default=False, infer_native_ids=Fa
             raise ManifestError("Lizp scalar intrinsics require frame bindings")
         native = Native(name, ident, args, result, effects)
         natives.append(NativeDescriptor(native, kind, symbol))
+        if (recorder := _facts.active()) is not None:
+            recorder.native(natives[-1], form.span, name_node.span)
 
     if len(natives) > 0xFFFF:
         raise Diagnostic("package mode supports at most 65535 native declarations")
@@ -443,6 +451,9 @@ def parse_binding_forms(text, forms, *, infer_default=False, infer_native_ids=Fa
 
 def _source_signatures(manifest: Manifest, source: str, tier: str,
                        source_name: str = "source.lizp", *, forms=None, sleep_native=None):
+    if (recorder := _facts.active()) is not None:
+        for descriptor in manifest.natives:
+            recorder.native(descriptor)
     exports = tuple(d.native for d in manifest.natives
                     if not d.native.name.startswith("lizp.scalar."))
     intrinsics = tuple(d.native for d in manifest.natives
