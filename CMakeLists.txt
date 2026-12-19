@@ -491,6 +491,10 @@ if(BUILD_TESTING)
                      frontends.lizp.tests.test_analysis)
     set_tests_properties(lizp_frontend lizp_lowering lizp_package lizp_analysis PROPERTIES
                          WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    add_test(NAME lizp_commands
+             COMMAND "${Python3_EXECUTABLE}" -B
+                     "${PROJECT_SOURCE_DIR}/tests/test_lizp_commands.py"
+                     "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}/lizp-commands")
     add_test(NAME admission_conformance
              COMMAND "${Python3_EXECUTABLE}" -B
                      "${PROJECT_SOURCE_DIR}/tests/test_admission_conformance.py"

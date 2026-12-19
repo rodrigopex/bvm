@@ -3,17 +3,15 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(bvm_msleep)
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 get_filename_component(BVM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
-include("${BVM_ROOT}/cmake/bvm_lizpc_depends.cmake")
+include("${BVM_ROOT}/cmake/bvm_lizpc.cmake")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
-add_custom_command(
+bvm_lizpc(
     OUTPUT "${generated}/bvm_machine_sleeper.c" "${generated}/bvm_machine_sleeper.h"
-    COMMAND "${Python3_EXECUTABLE}" -B "${BVM_ROOT}/tools/lizpc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/machine.lizp" --emit vm
-            --trait "${CMAKE_CURRENT_SOURCE_DIR}/sleepy.lizp"
-            --behavior-source "${CMAKE_CURRENT_SOURCE_DIR}/policy.lizp"
-            --declarations app.h --out-dir "${generated}"
-    DEPENDS machine.lizp sleepy.lizp policy.lizp ${BVM_LIZPC_DEPENDS}
-    VERBATIM)
+    ARGS "${CMAKE_CURRENT_SOURCE_DIR}/machine.lizp" --emit vm
+         --trait "${CMAKE_CURRENT_SOURCE_DIR}/sleepy.lizp"
+         --behavior-source "${CMAKE_CURRENT_SOURCE_DIR}/policy.lizp"
+         --declarations app.h --out-dir "${generated}"
+    INPUTS machine.lizp sleepy.lizp policy.lizp)
 target_sources(app PRIVATE main.c "${generated}/bvm_machine_sleeper.c"
     "${BVM_ROOT}/libraries/zephyr/bvm_zephyr.c"
     "${BVM_ROOT}/core/bvm.c" "${BVM_ROOT}/core/bvm_package.c"
