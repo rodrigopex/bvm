@@ -204,6 +204,14 @@ the verified scalar setup proof in QEMU. The host workflow remains available.
 To check the bootstrap without downloading Zephyr, run
 `PYENV_VERSION=zephyr python3 -B zephyr-test/test_setup.py` from the project root.
 
+## Editor support
+
+The [Zed extension](editors/zed/README.md) highlights `.lizp` files and runs
+the in-tree language server, `tools/lizp-lsp`. The server reports syntax
+errors as you type. On save it reports the compiler's diagnostics, using the
+same inputs and options as the Zephyr build, which records them in
+`build/lizp_commands.json`.
+
 ## Further reading
 
 - [Architecture](PROJECT.md) and [roadmap](PLAN.md), including validation records.

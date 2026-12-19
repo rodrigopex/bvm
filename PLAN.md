@@ -744,6 +744,39 @@ Compiler output, the ISA and package formats do not change.
 Deferred: multi-error recovery in the compiler, VS Code, Neovim and Helix
 support, a dedicated Lizp tree-sitter grammar, and host CTest build context.
 
+### Track T1 validation — 2026-12-19
+
+Host checks on macOS (Python 3.15.2, CMake 4.4.5):
+- Frontend unittest discovery passed 187/187.
+- Host CTest passed 41/41, both Release and `BVM_SANITIZERS=ON`.
+- `lizp_lsp` reports Skipped without pygls. It passed with
+  `BVM_LSP_PYTHON` set to a Python 3.12 virtualenv holding the pinned
+  requirements, and five repeated runs all passed.
+
+T1.1 compiler outputs were compared before and after the refactor and are
+byte-identical. That covers stdout, stderr and exit status for every Zephyr
+`lizpc` invocation and every host CTest artifact.
+
+T1.2 Zephyr builds: msleep, hello, counters and the setup Ztest built for
+`qemu_cortex_m3`, using Zephyr v4.5.0 and SDK 1.0.1 from a reused pinned
+workspace. Compared with the pre-change build they kept identical generated
+files, object files, `zephyr.elf` and `lizpc` command lines. Every recorded
+command checks clean apart from msleep's intended `W_ZEPHYR_MSLEEP`. Editing
+a `.lizp` input or a compiler module reruns `lizpc`; a no-op build does not.
+
+T1.4 Zed: the extension's Rust tests passed 4/4, and it builds for
+`wasm32-wasip2` with `zed_extension_api` 0.7.0 and no warnings. Every node,
+field and token named in its queries exists in the pinned grammar's
+`node-types.json`.
+
+**Open T1.4 gates:**
+- Parsing every repository `.lizp` file with the pinned grammar has not run.
+  Doing that locally means compiling and running the downloaded grammar, which
+  needs maintainer approval.
+- The manual Zed smoke test on the msleep sample has not run.
+
+Do not claim Zed highlighting quality until both pass.
+
 ## Cross-phase tracking
 
 | Area | Required evidence |

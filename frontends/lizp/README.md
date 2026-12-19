@@ -299,6 +299,25 @@ or deinit; the VM does not copy them.
 All four checkpoints remain a host-only proposal, not a frozen deployment
 API, target loader, structured-input proof or OTA feature.
 
+## Editor checks and language server
+
+`frontends.lizp.analysis.check(arguments, directory=..., overrides=...)` runs
+the same option validation and compilation as `lizpc ARGUMENTS` in `directory`.
+It never writes files. `overrides` maps paths to unsaved text. It returns
+`Issue` records: at most one error, because compilation stops at the first
+one, and every warning. Each has its code, absolute file and code point
+offsets, plus macro expansion frames.
+
+`reader.scan()` yields every token, comments included, without raising.
+`read()` uses it too, so editor tooling and the compiler share one lexer.
+
+`tools/lizp-lsp` serves `.lizp` files over stdio using `frontends/lizp/lsp/`.
+Only that subpackage needs pygls (`frontends/lizp/lsp/requirements.txt`). It
+sits outside the `frontends/lizp/*.py` dependency glob, so editing it does not
+rebuild firmware. Build context comes from the
+[`lizp_commands.json`](../../spec/lizp-commands-v1.md) that `bvm_lizpc()`
+writes. See the [Zed extension](../../editors/zed/README.md) for setup.
+
 ## Lowering API
 
 Call `lower_sources({filename: text, ...}, fixtures=..., interfaces=..., tier=...)`
