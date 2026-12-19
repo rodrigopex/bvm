@@ -13,7 +13,7 @@ Read `PROJECT.md` for architecture and the [current phase in `PLAN.md`](PLAN.md#
 - Native calls use explicit typed bindings, not generic C ABI/FFI or mandatory ELF/DWARF discovery. Lua-inspired stack ABI: wrapper returns number of logical results, negative value means VM fault; application errno is an ordinary result. Validate stack effects.
 - Preserve the minimal instruction set unless evidence justifies change. Put arithmetic, structured messages and platform services in native libraries initially.
 - Zbus is first-class in the Zephyr port, not the core. Zephlets is an optional external plugin, never a prerequisite. Use explicit event binding; `on` declares an entry, not a subscription.
-- Lizp compiler is Python, preferably standard library. Reuse validated experiment components after review. Macros expand on the host; no target macro runtime. No unrestricted host eval for source-defined macros.
+- Lizp compiler is Python, preferably standard library. The optional language server (`frontends/lizp/lsp/`) may use pinned `pygls`; the compiler never imports it. Reuse validated experiment components after review. Macros expand on the host; no target macro runtime. No unrestricted host eval for source-defined macros.
 - Before admitting programs in a deployment, independently verify bytecode on the target, whether it is generated into firmware or loaded later. Reject unsupported features, malformed programs, mismatched interfaces and insufficient capacity. The pre-verifier VM milestone is limited to trusted host test fixtures.
 
 ## Workflow

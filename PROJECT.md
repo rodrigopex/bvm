@@ -877,6 +877,18 @@ With `(import zbus as zb)`, `(use zb.chan)`, and `(use feat)`, typing `&` could 
 
 The language server is not required for the initial compiler.
 
+**Decision (2026-12-19).** The language server is Python, in
+`frontends/lizp/lsp/`, and calls the compiler in-process: one reader,
+resolver and lowering, no second parser. It uses pinned `pygls` for the
+protocol; the compiler itself stays standard-library only and never imports
+the server. Build context comes from `lizp_commands.json`, written by the CMake
+build ([format](spec/lizp-commands-v1.md)). The first editor is Zed, through
+an extension that reuses an existing Lisp tree-sitter grammar for
+highlighting and only launches the Python server. A Rust server was
+considered and rejected: it would still need Python for semantic diagnostics
+and would duplicate the reader. Semantic checks report the compiler's first
+error; multi-error recovery is deferred. Roadmap: [track T1](PLAN.md#independent-track-t1--lizp-language-server).
+
 ### 12.11 Static configuration and runtime separation
 
 Static configuration and runtime behaviors share the frontend, namespace system, aliasing, reference syntax, and compile-time infrastructure. Their compilation targets remain independent.
