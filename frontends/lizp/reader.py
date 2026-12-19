@@ -118,46 +118,79 @@ def node_height(value):
     return value.height if isinstance(value, ListNode) else 1
 
 
+TOKEN_LENGTH_LIMIT = 256
+DELIMITERS = "()'`,"
+
+
+@dataclass(frozen=True)
+class Token:
+    """One lexical token. ``kind`` is open, close, prefix, atom, comment or overlong.
+
+    Offsets in ``span`` count Unicode code points, as Python string indices do.
+    An overlong token keeps no text; its span covers the first 257 characters.
+    """
+
+    kind: str
+    text: str
+    span: Span
+
+
+def scan(text, source="<string>", *, comments=False):
+    """Yield every token without raising, for the reader and editor tooling."""
+    index, line, column = 0, 1, 1
+    while index < len(text):
+        char = text[index]
+        if char in " \t\r\n":
+            if char == "\n":
+                line, column = line + 1, 1
+            else:
+                column += 1
+            index += 1
+            continue
+        start, start_line, start_column = index, line, column
+        if char == ";":
+            while index < len(text) and text[index] != "\n":
+                index += 1
+                column += 1
+            if comments:
+                yield Token("comment", text[start:index],
+                            Span(source, start, index, start_line, start_column))
+            continue
+        if text.startswith(",@", index):
+            index += 2
+            kind = "prefix"
+        elif char in DELIMITERS:
+            index += 1
+            kind = {"(": "open", ")": "close"}.get(char, "prefix")
+        else:
+            kind = "atom"
+            while (index < len(text) and text[index] not in
+                   "();'`, \t\r\n"):
+                index += 1
+                if index - start > TOKEN_LENGTH_LIMIT:
+                    kind = "overlong"
+                    overlong = Span(source, start, index, start_line, start_column)
+                    while (index < len(text) and text[index] not in
+                           "();'`, \t\r\n"):
+                        index += 1
+                    break
+        column += index - start
+        if kind == "overlong":
+            yield Token(kind, "", overlong)
+        else:
+            yield Token(kind, text[start:index], Span(source, start, index, start_line, start_column))
+
+
 def read(text, source="<string>", limits=Limits()):
     if len(text) > limits.source_bytes or len(text.encode("utf-8")) > limits.source_bytes:
         raise Diagnostic("reader source size limit exceeded")
     # Stream tokens, track locations once, and cap token length before storing
     # token text or converting arbitrary precision integers.
     def tokens():
-        index, line, column = 0, 1, 1
-        delimiters = "()'`,"
-        while index < len(text):
-            char = text[index]
-            if char in " \t\r\n":
-                if char == "\n":
-                    line, column = line + 1, 1
-                else:
-                    column += 1
-                index += 1
-                continue
-            if char == ";":
-                while index < len(text) and text[index] != "\n":
-                    index += 1
-                    column += 1
-                continue
-            start, start_line, start_column = index, line, column
-            if text.startswith(",@", index):
-                index += 2
-            elif char in delimiters:
-                index += 1
-            else:
-                while (index < len(text) and text[index] not in
-                       "();'`, \t\r\n"):
-                    index += 1
-                    if index - start > 256:
-                        raise Diagnostic("reader token length limit exceeded",
-                                         Span(source,start,index,start_line,start_column))
-            if index - start > 256:
-                raise Diagnostic("reader token length limit exceeded",
-                                 Span(source,start,index,start_line,start_column))
-            raw = text[start:index]
-            column += index - start
-            yield raw, Span(source,start,index,start_line,start_column)
+        for token in scan(text, source):
+            if token.kind == "overlong":
+                raise Diagnostic("reader token length limit exceeded", token.span)
+            yield token.text, token.span
     stream=iter(tokens())
     made=0
     max_depth=min(limits.depth,HOST_RECURSION_DEPTH_LIMIT)
